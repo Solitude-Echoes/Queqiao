@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 946 376" width="946" height="376" role="img" aria-label="鹊桥工作原理图">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#78766f"/>
+    </marker>
+    <style>
+      text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif; fill: #191917; }
+      .zt { font-size: 17px; font-weight: 700; }
+      .bt { font-size: 15px; font-weight: 700; }
+      .d { font-size: 13.5px; }
+      .m { font-size: 13px; fill: #78766f; }
+      .mono { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+      .badge { font-size: 12px; font-weight: 700; fill: #ffffff; }
+      .zone { fill: #f6f6f5; stroke: #cdc8b9; stroke-width: 1.2; }
+      .box { fill: #ffffff; stroke: #887846; stroke-width: 1.2; }
+      .key { fill: #eef4f6; stroke: #297188; stroke-width: 1.4; }
+      .note { fill: #ffffff; stroke: #887846; stroke-width: 1; stroke-dasharray: 4 3; }
+      .ln { fill: none; stroke: #78766f; stroke-width: 1.6; }
+      .dash { fill: none; stroke: #78766f; stroke-width: 1.3; stroke-dasharray: 4 3; }
+    </style>
+  </defs>
+
+  <!-- A 机 -->
+  <rect class="zone" x="6" y="58" width="362" height="254" rx="6"/>
+  <text class="zt" x="18" y="86">A 机 · 隔离内网</text>
+
+  <rect class="box" x="18" y="100" width="172" height="64" rx="4"/>
+  <text class="bt" x="28" y="124">ZCode 等程序</text>
+  <text class="d" x="28" y="148">访问 zcode.z.ai:443</text>
+
+  <rect class="note" x="18" y="196" width="172" height="54" rx="4"/>
+  <text class="bt" x="28" y="217" font-size="14">hosts 文件</text>
+  <text class="mono" x="28" y="239" font-size="12.5">zcode.z.ai → 127.0.0.3</text>
+
+  <rect class="key" x="218" y="100" width="138" height="150" rx="4"/>
+  <text class="bt" x="228" y="124">ssh.exe</text>
+  <text class="d" x="228" y="148">127.0.0.3:443</text>
+  <text class="d" x="228" y="170">本地监听</text>
+  <text class="m" x="228" y="206">由鹊桥 A</text>
+  <text class="m" x="228" y="228">启动并看护</text>
+
+  <text class="m" x="187" y="298" text-anchor="middle">鹊桥 A：写 hosts · 维持隧道 · 守护 hosts</text>
+
+  <!-- B 机 -->
+  <rect class="zone" x="508" y="58" width="210" height="254" rx="6"/>
+  <text class="zt" x="520" y="86">B 机 · 外网出口</text>
+
+  <rect class="key" x="520" y="100" width="186" height="78" rx="4"/>
+  <text class="bt" x="530" y="124">sshd 服务</text>
+  <text class="d" x="530" y="148">10.10.10.1:22</text>
+  <text class="d" x="530" y="170">只监听私有链路地址</text>
+
+  <rect class="box" x="520" y="200" width="186" height="50" rx="4"/>
+  <text class="bt" x="530" y="221" font-size="14">防火墙规则</text>
+  <text class="m" x="530" y="241">只放行 10.10.10.0/24</text>
+
+  <text class="m" x="613" y="298" text-anchor="middle">鹊桥 B：安装并配置 sshd</text>
+
+  <!-- 互联网 -->
+  <rect class="zone" x="750" y="58" width="190" height="254" rx="6"/>
+  <text class="zt" x="762" y="86">互联网 · AI 服务</text>
+
+  <rect class="box" x="762" y="100" width="166" height="46" rx="4"/>
+  <text class="mono" x="770" y="128" font-size="12.5">api.deepseek.com:443</text>
+
+  <rect class="box" x="762" y="160" width="166" height="46" rx="4"/>
+  <text class="mono" x="770" y="188" font-size="12.5">zcode.z.ai:443</text>
+
+  <rect class="box" x="762" y="220" width="166" height="46" rx="4"/>
+  <text class="mono" x="770" y="248" font-size="12.5">cdn-zcode.z.ai:443</text>
+
+  <!-- 1：查 hosts -->
+  <path class="dash" d="M103,166 L103,192" marker-end="url(#arr)"/>
+  <circle cx="82" cy="180" r="9" fill="#297188"/>
+  <text class="badge" x="82" y="184" text-anchor="middle">1</text>
+
+  <!-- 2：连接本地回环 -->
+  <path class="ln" d="M194,132 L214,132" marker-end="url(#arr)"/>
+  <circle cx="204" cy="114" r="9" fill="#297188"/>
+  <text class="badge" x="204" y="118" text-anchor="middle">2</text>
+
+  <!-- 3：经私有链路转到 B（说明文字压在两个区域的边框上，先垫一层白底） -->
+  <rect x="358" y="184" width="160" height="62" fill="#ffffff"/>
+  <path class="ln" d="M358,175 L436,175 L436,140 L514,140" marker-end="url(#arr)"/>
+  <circle cx="436" cy="158" r="9" fill="#297188"/>
+  <text class="badge" x="436" y="162" text-anchor="middle">3</text>
+  <text x="436" y="203" text-anchor="middle" font-size="13.5" font-weight="700">SSH 加密隧道</text>
+  <text class="m" x="436" y="222" text-anchor="middle">私有链路（网线）</text>
+  <text class="mono" x="436" y="241" text-anchor="middle" font-size="13" fill="#78766f">10.10.10.2 ↔ 10.10.10.1</text>
+
+  <!-- 4：B 机出站 -->
+  <path class="ln" d="M708,138 L746,138" marker-end="url(#arr)"/>
+  <circle cx="727" cy="120" r="9" fill="#297188"/>
+  <text class="badge" x="727" y="124" text-anchor="middle">4</text>
+  <text class="m" x="720" y="193" text-anchor="middle">B 机出站</text>
+
+  <!-- 说明 -->
+  <text x="6" y="340" font-size="13">① hosts 把域名指向本机回环　② 程序连接的是本机 127.0.0.x:443</text>
+  <text x="6" y="362" font-size="13">③ ssh 经私有链路把请求转到 B 机　④ B 机用自己的网络连接 AI 服务</text>
+</svg>

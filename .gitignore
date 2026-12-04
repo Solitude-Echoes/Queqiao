@@ -1,0 +1,23 @@
+# Build outputs: binaries are published as GitHub Release assets, not committed.
+*.exe
+*.zip
+# ...except the OpenSSH package embedded into QueqiaoB.exe, which is needed to build offline.
+!src/OpenSSH-Win64.zip
+dist/
+
+# Runtime files the programs write next to themselves
+queqiao-a.ini
+queqiao-b.ini
+queqiao-a.log
+queqiao-b.log
+*.log.old
+queqiao_known_hosts
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
