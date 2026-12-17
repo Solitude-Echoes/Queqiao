@@ -1,17 +1,25 @@
 # Build outputs: binaries are published as GitHub Release assets, not committed.
 *.exe
 *.zip
-# ...except the OpenSSH package embedded into QueqiaoB.exe, which is needed to build offline.
+# ...except the OpenSSH package embedded into Queqiao.exe, which is needed to build offline.
 !src/OpenSSH-Win64.zip
 dist/
 
-# Runtime files the programs write next to themselves
+# TUN components (mihomo.exe, wintun.dll). package.ps1 fetches them from the official releases
+# and verifies their SHA-256; they are shipped in the release archive, never committed.
+vendor/
+
+# Runtime files the program writes next to itself
+queqiao.ini
 queqiao-a.ini
 queqiao-b.ini
+queqiao-a.pub
 queqiao-a.log
 queqiao-b.log
 *.log.old
 queqiao_known_hosts
+queqiao-tun.yaml
+tun-data/
 
 # Editors / OS
 .vs/

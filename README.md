@@ -2,10 +2,10 @@
 
 > 两机 AI 中继工具：让隔离网络中的 A 机，通过一根网线相连的外网出口机 B，访问指定的 AI 服务。
 
-鹊桥由两个免安装的单文件程序组成：
+鹊桥是**一个程序**（`Queqiao.exe`），拷到两台机器上，启动时选择本机扮演的角色：
 
-- **QueqiaoA.exe（鹊桥 A）** 放在隔离内网里的 A 机上，负责写 hosts、建立并维持 SSH 隧道。
-- **QueqiaoB.exe（鹊桥 B）** 放在外网出口机 B 上，负责一键安装并配置 OpenSSH 服务端和防火墙。
+- **A 机角色（操作机）** 放在隔离内网里的 A 机上：生成本机密钥，把规则里的域名写进 hosts，建立并维持 SSH 隧道。
+- **B 机角色（出口机）** 放在外网出口机 B 上：一键安装并配置 OpenSSH 服务端和防火墙。
 
 完整的操作步骤、规则写法和排障方法见 **[使用手册](docs/Queqiao-UserGuide-zh-CN.pdf)**。
 
@@ -15,19 +15,21 @@
 
 以规则 `zcode.z.ai → 127.0.0.3:443` 为例：
 
-1. 鹊桥 A 在 A 机的 hosts 里写入 `127.0.0.3 zcode.z.ai`，程序于是把 `zcode.z.ai` 解析到本机的回环地址。
+1. 鹊桥在 A 机的 hosts 里写入 `127.0.0.3 zcode.z.ai`，程序于是把 `zcode.z.ai` 解析到本机的回环地址。
 2. 程序访问 `https://zcode.z.ai` 时，连到的其实是 A 机上的 `127.0.0.3:443`，这里由 ssh.exe 监听。
 3. ssh.exe 经 A、B 之间的私有链路（默认 `10.10.10.2` 和 `10.10.10.1`），通过加密隧道把请求交给 B 机。
 4. B 机上的 sshd 用自己的网络连接真正的 `zcode.z.ai:443`，响应原路返回。
 
 ## 特性
 
-- **只接管规则表里的目标**。其它流量不受影响，规则随时可以增删。
-- **A 机这边失败即封锁**。隧道停止后默认保留 hosts 映射，域名继续指向本机回环，不会被放行回 A 机所在的网络；需要时一键清理。
-- **断线自动恢复**。看门狗每 3 秒检查一次隧道，断线后自动重连；hosts 被安全软件改掉会自动补回。
-- **B 机不多开入口**。sshd 只监听私有链路地址，防火墙只放行该网段，只接受公钥登录。
-- **离线安装**。鹊桥 B 内置 OpenSSH 安装包，B 机不需要联网。
-- **随时可撤销**。「清理 hosts」和「还原配置」可以撤回鹊桥对系统做出的全部改动。
+- **一个程序，两种角色。** 同一个 `Queqiao.exe` 拷到哪台机器都能用，启动时选「A 机」或「B 机」。
+- **只接管规则表里的目标。** 其它流量不受影响，规则随时可以增删。
+- **A 机这边失败即封锁。** 隧道停止后默认保留 hosts 映射，域名继续指向本机回环，不会被放行回 A 机所在的网络；需要时一键清理。
+- **断线自动恢复。** 看门狗每 3 秒检查一次隧道，断线后自动重连；hosts 被安全软件改掉会自动补回。
+- **B 机不多开入口。** sshd 只监听私有链路地址，防火墙只放行该网段，只接受公钥登录。
+- **离线安装。** 鹊桥内置 OpenSSH 安装包，B 机不需要联网。
+- **不知道域名也能走隧道（可选）。** 「TUN 进程模式」按程序转发：把程序加进列表，它访问的任意 TCP 目标都经隧道出站，域名由 B 机那一侧解析。「进程分析」还能列出某个程序当前的连接和域名，一键生成规则。
+- **随时可撤销。** 「清理 hosts」和「还原配置」可以撤回鹊桥对系统做出的全部改动。
 
 ## 快速开始
 
@@ -41,18 +43,20 @@
 
 ### 步骤
 
-1. 从 [Releases](https://github.com/Solitude-Echoes/Queqiao/releases) 下载发行包（文件名形如 `Queqiao-v1.0-win64.zip`），核对 SHA-256 后解压。
+1. 从 [Releases](https://github.com/Solitude-Echoes/Queqiao/releases) 下载发行包（文件名形如 `Queqiao-v1.01-win64.zip`），核对 SHA-256 后解压。**整个文件夹**（`Queqiao.exe` 和 `bin` 文件夹要在一起）分别拷到两台机器。
 2. 用网线把两台机器的空闲网卡连起来。
-3. **B 机**：运行 `QueqiaoB.exe`，点「应用 IP」，再点「安装 / 修复 OpenSSH」。
-4. **A 机**：运行 `QueqiaoA.exe`，点「应用 IP」，点「生成密钥」，再点「查看公钥」并复制。
-5. **B 机**：把公钥粘贴进去，点「保存公钥」。
+3. **B 机**：运行 `Queqiao.exe`，选「以 B 机运行（出口机）」；选网卡，点「应用 IP」，再点「安装 / 修复 OpenSSH」。
+4. **A 机**：运行 `Queqiao.exe`，选「以 A 机运行（操作机）」；选网卡（启动隧道时会自动配好地址），点「生成密钥」，再点「查看公钥」复制。
+5. **B 机**：把公钥粘贴进去，点「保存公钥」。两台机器之间不方便复制文字时，在 A 机点「导出公钥」，把生成的 `queqiao-a.pub` 用 U 盘拷到 B 机，点「从文件导入公钥」。
 6. **A 机**：依次点「测试连接」「启动鹊桥」，然后启动你的 AI 客户端。
 
 每一步的截图、界面说明和常见问题，见使用手册。
 
 ## 流量规则
 
-规则表里的每一行对应一个要走隧道的目标：
+有三种方式让流量走隧道，可以同时使用：
+
+**域名 / IP 规则**（默认）。规则表里的每一行对应一个要走隧道的目标：
 
 | 域名 / 远端主机 | 本地回环 IP | 本地端口 | 远端端口 |
 |---|---|---|---|
@@ -62,43 +66,73 @@
 - 域名规则的本地端口必须等于远端端口；IP 规则可以不同。
 - 「本地回环 IP」必须是 `127.x.x.x`，同一个「回环 IP + 端口」只能给一个目标使用。
 
-默认内置三条规则（`api.deepseek.com`、`zcode.z.ai`、`cdn-zcode.z.ai`），其它 AI 服务按同样的格式添加即可。
+新装的程序自带 24 条常用 AI 服务的规则，装好即可用：
+
+| 服务 | 域名 |
+|---|---|
+| DeepSeek | `api.deepseek.com`（开放平台）、`chat.deepseek.com`（网页版） |
+| 智谱 GLM / GLM Coding Plan | `open.bigmodel.cn`（国内）、`api.z.ai`（海外） |
+| ZCode | `zcode.z.ai`、`cdn-zcode.z.ai` |
+| Kimi / Moonshot | `api.kimi.com`（Kimi Code）、`api.moonshot.cn`、`api.moonshot.ai` |
+| 阿里云百炼 / 通义千问 | `dashscope.aliyuncs.com`、`coding.dashscope.aliyuncs.com`（通义 Coding Plan）、`dashscope-intl.aliyuncs.com`（国际） |
+| Claude | `api.anthropic.com`（Claude API / Claude Code）、`claude.ai`、`statsig.anthropic.com` |
+| OpenAI | `api.openai.com`、`chatgpt.com`（ChatGPT / Codex） |
+| Google Gemini | `generativelanguage.googleapis.com`（Gemini API）、`cloudcode-pa.googleapis.com`（Gemini CLI）、`aistudio.google.com` |
+| 其它 | `ark.cn-beijing.volces.com`（火山方舟 / 豆包）、`api.siliconflow.cn`（硅基流动）、`openrouter.ai`（OpenRouter）、`api.x.ai`（xAI Grok） |
+
+规则表里有一列「说明」，标注每条规则对应的服务。从 1.0 升级时，配置里缺的内置规则会自动补上一次（只加不删，自己添加的规则原样保留，补了哪些会写在日志里），用不到的可以在「流量规则」页删掉。列表之外的服务按同样的格式添加；不确定某个程序连哪些域名时，用「分析进程…」。
+
+**SOCKS5 代理**（可选）。勾选后隧道多开一个本机的 SOCKS5 入口（`127.0.0.1:1080`），支持代理的程序直接指向它即可。
+
+**TUN 进程模式**（可选组件）。把程序加进列表，它访问的任意 TCP 目标都走隧道，不需要知道域名。它依赖发行包 `bin` 目录里的 mihomo 和 Wintun；没有这两个文件时其余功能照常工作，只是这一项不可用。引擎如果被安全软件结束，看门狗会自动重新拉起。
 
 ## 安全说明
 
 > **请在获得授权的环境中使用。** 把隔离网络中的设备与外部网络连通，通常属于需要事先批准的操作。使用者应自行确认并承担合规责任。
 
-- **私钥就是 B 机的管理员入口。** B 机只接受 `administrators_authorized_keys` 里的公钥登录，请保管好 A 机上的私钥（默认在 `%USERPROFILE%\.ssh\queqiao_link`）。
+- **私钥就是 B 机的管理员入口。** 每台 A 机生成自己的密钥，B 机只接受保存过的公钥登录。请保管好 A 机上的私钥（默认在 `%USERPROFILE%\.ssh\queqiao_link`）。鹊桥**不内置任何通用密钥**：一把人人相同的私钥意味着谁拿到程序谁就能登录 B 机。
 - **B 机的 SSH 只对私有链路开放**，从 B 机的其它网卡访问不到。
 - **主机指纹首次连接时自动信任，之后一旦变化就拒绝连接。** B 机重装后需要手动点「重置主机指纹」。
-- 鹊桥 A 只使用系统自带的 OpenSSH（`C:\Windows\System32\OpenSSH`），不从 PATH 里查找可执行文件。
+- **鹊桥只使用系统自带的 OpenSSH**（`C:\Windows\System32\OpenSSH`），不从 PATH 里查找可执行文件。
+- **TUN 组件来自官方发布，运行前核对哈希。** 鹊桥只运行与发行时 SHA-256 完全一致的 `bin\mihomo.exe` 和 `bin\wintun.dll`；文件缺失或被改动时不会启动它们。
+- **鹊桥不结束别人的进程。** TUN 引擎只管理它自己启动的那一个，不会按名字结束机器上其它的代理内核。
+- **外网隔离默认关闭。** 开启后，隧道运行期间鹊桥会阻断本机经内网网卡直接访问公网（内网、网关、DNS 和当前的远程管理会话不受影响），隧道停止时自动撤掉。
 
 ## 从源码构建
 
 构建只依赖 Windows 自带的 .NET Framework 编译器，不需要 Visual Studio：
 
 ```bat
-build.cmd            :: 生成 QueqiaoA.exe、QueqiaoB.exe
-tests\run.cmd        :: 运行全部测试（请使用管理员权限的命令行）
-package.ps1          :: 生成发行包 dist\Queqiao-v<版本>-win64.zip 和它的 .sha256
+build.cmd                 :: 生成 Queqiao.exe
+tests\run.cmd             :: 运行默认套件的全部测试（请使用管理员权限的命令行）
+tests\run_real.cmd        :: 真实环境测试：会创建虚拟网卡、改路由、加防火墙规则，只在开发机上跑
+package.ps1               :: 生成发行包 dist\Queqiao-v<版本>-win64.zip 和它的 .sha256
+tools\make_screenshots.cmd  :: 重新生成手册里的界面截图
 ```
 
-`tests\run.cmd` 会用真实的 `sshd.exe` 做端到端测试（公钥登录、端口转发、断线重连等）。首次运行时它会自动解压 `src\OpenSSH-Win64.zip`；也可以把一个含有 `sshd.exe` 的目录作为第一个参数传入。
+`tests\run.cmd` 会用真实的 `sshd.exe` 做端到端测试（公钥登录、端口转发、SOCKS 动态转发、断线重连等）。首次运行时它会自动解压 `src\OpenSSH-Win64.zip`；也可以把一个含有 `sshd.exe` 的目录作为第一个参数传入。
+
+`tests\run_real.cmd` 把默认套件里"只记录不执行"的那几样真的做一遍：在本机创建 TUN 虚拟网卡并接管路由、添加外网隔离规则（阻断范围收窄到一个公网地址）、添加和删除 B 端防火墙规则，以及运行真实的 `Queqiao.exe` 验证角色选择和单实例。它带一个独立的"保险丝"进程兜底，但仍然会改动系统，请只在开发机上运行。
+
+TUN 组件不进仓库：`package.ps1` 打包时从 mihomo 和 Wintun 的官方发布页下载，核对 SHA-256 后放进 `vendor\tun\` 和发行包的 `bin\` 目录。仓库里有这两个组件时，测试还会用真实的 mihomo 校验鹊桥生成的配置。
 
 使用手册的源文件是 `docs\Queqiao-UserGuide-zh-CN.md`。修改之后运行 `python tools\build_manual_pdf.py` 重新生成 PDF（需要 `reportlab` 和 `Pillow`）。
 
 ## 项目结构
 
 ```
-src\                            C# 源码
-  Common.cs                       两个程序共用的部分
-  QueqiaoA.cs  QueqiaoB.cs        A 端与 B 端
-  app.manifest                    清单：需要管理员权限、支持高 DPI
-  OpenSSH-Win64.zip               内嵌进 QueqiaoB.exe 的 OpenSSH 安装包
+src\                            C# 源码（只用 C# 5 语法）
+  Common.cs  UiKit.cs             共用部分与仪表盘风格的基础控件
+  Program.cs                      入口：单实例、角色选择
+  QueqiaoA*.cs  TunConfig.cs      A 机角色：隧道、hosts、TUN 进程模式、外网隔离、进程分析
+  QueqiaoB*.cs  Firewall.cs       B 机角色：OpenSSH 安装与配置、防火墙
+  ProcInfo.cs  IsolatePolicy.cs
+  app.manifest                    清单：需要管理员权限、按显示器 DPI 缩放
+  OpenSSH-Win64.zip               内嵌进 Queqiao.exe 的 OpenSSH 安装包
 tests\                          测试：和生产源码一起编译、运行
 docs\                           使用手册（Markdown 源和 PDF）与图片
-third_party\OpenSSH-Win64\      内置 OpenSSH 的许可证与声明（原件）
-tools\build_manual_pdf.py       使用手册 PDF 生成脚本
+third_party\                    内置与随包组件的许可证与声明（原件）
+tools\                          手册 PDF 生成、图标生成、截图生成
 build.cmd  package.ps1          构建与打包脚本
 ```
 
@@ -106,8 +140,9 @@ build.cmd  package.ps1          构建与打包脚本
 
 测试覆盖了什么、没覆盖什么，是决定是否使用鹊桥的重要依据，这里如实说明：
 
-- **已自动化，并且全部通过**：规则与 hosts 文本的单元测试；A 端对接真实 OpenSSH 服务端的端到端流程；B 端生成的 `sshd_config` 经真实的 `sshd -t`、`sshd -T` 校验和真实登录验证；界面在 100% 与模拟 150% 缩放下的布局尺寸。
-- **只做了代码审查，没有在真实环境里实测**：B 端对 Windows 服务、防火墙规则和网卡地址的实际修改；真实高分屏上的显示效果；Windows 11 与 Windows Server。
+- **已自动化，并且全部通过**（357 项）：规则、hosts 文本、内置的常用规则与旧配置自动补齐、外网隔离地址段、TUN 配置文本的单元测试；用真实的 mihomo 校验生成的 TUN 配置；TUN 看门狗（引擎被结束后重拉、启动失败后自动重试）；`sshd_config`（含 SSH 端口）经真实的 `sshd -t`、`sshd -T` 校验和真实登录验证；A 端对接真实 OpenSSH 服务端的端到端流程（含 SOCKS5 动态转发）；界面在 100% 与模拟 150% 缩放下的布局，以及窗口移到 DPI 不同的显示器上时重新排版。
+- **在真实环境里跑过一次**（`tests\run_real.cmd`，65 项，Windows 10 开发机）：TUN 进程模式真的运行——创建虚拟网卡、接管默认路由和域名解析，列表里的程序经隧道出站、不在列表里的照常直连，引擎被结束后看门狗自动重新拉起，程序被强行结束时引擎、隧道和虚拟网卡全部随之消失；外网隔离规则真的阻断连接；B 端防火墙规则的真实增、改、删；运行真实的 `Queqiao.exe` 验证角色选择和单实例。
+- **只做了代码审查，没有在真实环境里实测**：B 端对 Windows 服务和网卡地址的实际操作；真实两台机器之间的完整流程（上面的真实环境测试是在一台机器上用本机的 SSH 服务端模拟 B 机做的）；在从没装过 Wintun 的机器上第一次启用 TUN；真实高分屏上的显示效果；Windows 11 与 Windows Server。
 
 ## 贡献
 
@@ -118,10 +153,12 @@ build.cmd  package.ps1          构建与打包脚本
 - **按「现状」提供，无任何担保**：本项目按「现状」提供，不作任何明示或默示的担保（包括但不限于适销性、特定用途适用性、准确性与完整性）；作者与维护者不对使用本项目产生的任何直接或间接损失承担责任，包括但不限于数据丢失、业务中断、系统损坏、利润损失、法律纠纷或第三方索赔。
 - **取得工具不等于取得授权**：获取、下载或使用本项目，不等于取得把隔离网络中的设备接入外部网络的许可；鹊桥涉及的网络、设备和 AI 服务账号，其使用授权须由使用者自行取得并核验。
 - **使用行为责任自负**：未经授权把隔离网络与外部网络连通，或违反所在单位网络管理规定的使用行为及其全部后果，均由行为实施者本人独立承担，与作者、维护者及贡献者无关；不得将相关责任转嫁给本项目，也不得冒用项目名义制造官方行动或合作的印象。
-- **鹊桥会改动系统配置**：它会修改 A 机的 hosts 文件、B 机的 OpenSSH 服务和防火墙规则，以及两台机器的网卡地址。「清理 hosts」和「还原配置」可以撤回这些改动，仍建议使用前做好备份、保留授权文件与操作记录，并先在非生产环境中验证。
+- **鹊桥会改动系统配置**：它会修改 A 机的 hosts 文件、B 机的 OpenSSH 服务和防火墙规则，以及两台机器的网卡地址；开启外网隔离或 TUN 进程模式时，还会在 A 机上临时添加防火墙规则、创建虚拟网卡。「清理 hosts」和「还原配置」可以撤回这些改动，仍建议使用前做好备份、保留授权文件与操作记录，并先在非生产环境中验证。
 - **遵守当地法律**：使用者应遵守所在国家与地区的法律法规（如《中华人民共和国网络安全法》及《刑法》第二百八十五条、第二百八十六条等相应条款），以及所在单位或网络所有方的管理规定；在未获得明确授权的网络上使用本工具可能构成违法行为。
 - **继续使用即视为同意**：继续下载、安装或使用本项目，即视为已阅读、理解并同意本声明及[安全说明](#安全说明)。本声明是对 [MIT 许可证](LICENSE) 的补充，不修改其任何条款。
 
 ## 许可证
 
-鹊桥以 [MIT 许可证](LICENSE) 开源，任何使用均须遵守[安全说明](#安全说明)和[免责声明](#免责声明)。鹊桥 B 内嵌了 [PowerShell/Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH) 的发行包，相关许可证信息见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+鹊桥以 [MIT 许可证](LICENSE) 开源，任何使用均须遵守[安全说明](#安全说明)和[免责声明](#免责声明)。
+
+发行包里带有三个第三方组件，它们各自按自己的许可证发布：内置的 [PowerShell/Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH)（BSD 风格许可证）、TUN 引擎 [mihomo](https://github.com/MetaCubeX/mihomo)（**GPL-3.0**，与鹊桥的 MIT 许可证不同）和 [Wintun](https://www.wintun.net/)。它们都是以未修改的独立文件随包分发，详细信息和许可证全文的位置见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

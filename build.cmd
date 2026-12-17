@@ -1,6 +1,10 @@
 @echo off
-rem Build QueqiaoA.exe and QueqiaoB.exe into the repository root.
+rem Build Queqiao.exe into the repository root.
 rem Needs nothing but the .NET Framework compiler that ships with Windows.
+rem
+rem The TUN components (bin\mihomo.exe, bin\wintun.dll) are not part of the exe and are not
+rem built here: package.ps1 fetches them from the official releases. Without them the program
+rem still works; only the TUN process mode is unavailable.
 setlocal
 set CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\csc.exe
@@ -12,23 +16,27 @@ pushd "%~dp0"
 
 rem /codepage:65001 - sources are UTF-8 without BOM and contain Chinese strings
 set FLAGS=/nologo /target:winexe /platform:anycpu /codepage:65001 /win32manifest:src\app.manifest
-set BASE=src\Common.cs src\AssemblyInfo.cs
+set SOURCES=src\Common.cs src\UiKit.cs src\Firewall.cs src\Program.cs src\TunConfig.cs src\IsolatePolicy.cs src\ProcInfo.cs src\ProcForm.cs src\QueqiaoA.cs src\QueqiaoA.Ui.cs src\QueqiaoA.Extras.cs src\QueqiaoB.cs src\QueqiaoB.Ui.cs src\AssemblyInfo.cs
 
-echo [1/2] QueqiaoA.exe
-"%CSC%" %FLAGS% /out:QueqiaoA.exe %BASE% src\QueqiaoA.cs
-if errorlevel 1 goto :fail
+set ICON=
+if exist src\Queqiao.ico (
+    set ICON=/win32icon:src\Queqiao.ico /resource:src\Queqiao.ico,Queqiao.ico
+) else (
+    echo     src\Queqiao.ico not found: building without an application icon.
+)
 
-echo [2/2] QueqiaoB.exe
 set EMBED=
 if exist src\OpenSSH-Win64.zip (
     set EMBED=/resource:src\OpenSSH-Win64.zip,OpenSSH-Win64.zip
 ) else (
-    echo     src\OpenSSH-Win64.zip not found: QueqiaoB will ask for a local zip instead of using the embedded package.
+    echo     src\OpenSSH-Win64.zip not found: the B role will ask for a local zip instead of using the embedded package.
 )
-"%CSC%" %FLAGS% %EMBED% /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.ServiceProcess.dll /out:QueqiaoB.exe %BASE% src\QueqiaoB.cs
+
+echo Queqiao.exe
+"%CSC%" %FLAGS% %ICON% %EMBED% /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.ServiceProcess.dll /out:Queqiao.exe %SOURCES%
 if errorlevel 1 goto :fail
 
-echo Done: QueqiaoA.exe, QueqiaoB.exe
+echo Done: Queqiao.exe
 popd
 exit /b 0
 

@@ -21,6 +21,7 @@ namespace QueqiaoA
         public string LocalIp;
         public int LocalPort;
         public int RemotePort;
+        public string Note = "";      // 说明文字（内置规则带厂商名；用户自己加的可以为空）。不写进 ini，读回来时按主机名重新查
 
         public Rule(string host, string lip, int lport, int rport)
         {
@@ -30,6 +31,91 @@ namespace QueqiaoA
         public bool IsDomain { get { return RuleTable.IsDomain(Host); } }
         public string Mapping { get { return LocalIp + " " + Host; } }
         public string Listener { get { return LocalIp + ":" + LocalPort; } }
+    }
+
+    // 内置的常用 AI 服务规则。新装的程序默认带着它们；从旧版本升级上来时，缺的会自动补上（只加不删，而且只做一次）。
+    // 这里的主机名都查过各家的官方文档；加新的条目时把 DefaultsVersion 加 1，老用户的配置才会补上它
+    internal static class BuiltinRules
+    {
+        private class Entry
+        {
+            public string Host, Note;
+            public Entry(string host, string note) { Host = host; Note = note; }
+        }
+
+        private static readonly Entry[] Items =
+        {
+            new Entry("api.deepseek.com", "DeepSeek 开放平台"),
+            new Entry("zcode.z.ai", "ZCode"),
+            new Entry("cdn-zcode.z.ai", "ZCode 静态资源"),
+            new Entry("chat.deepseek.com", "DeepSeek 网页版"),
+            new Entry("open.bigmodel.cn", "智谱 GLM 开放平台 / GLM Coding Plan（国内）"),
+            new Entry("api.z.ai", "Z.ai GLM Coding Plan（海外）"),
+            new Entry("api.kimi.com", "Kimi Code"),
+            new Entry("api.moonshot.cn", "Moonshot 开放平台（国内）"),
+            new Entry("api.moonshot.ai", "Moonshot 开放平台（海外）"),
+            new Entry("dashscope.aliyuncs.com", "阿里云百炼 / 通义千问"),
+            new Entry("coding.dashscope.aliyuncs.com", "通义 Coding Plan（国内）"),
+            new Entry("dashscope-intl.aliyuncs.com", "阿里云百炼（国际）"),
+            new Entry("api.anthropic.com", "Claude API / Claude Code"),
+            new Entry("claude.ai", "Claude 网页版与登录"),
+            new Entry("statsig.anthropic.com", "Claude Code 启动时检查功能开关"),
+            new Entry("api.openai.com", "OpenAI API"),
+            new Entry("chatgpt.com", "ChatGPT / Codex"),
+            new Entry("generativelanguage.googleapis.com", "Gemini API"),
+            new Entry("cloudcode-pa.googleapis.com", "Gemini CLI"),
+            new Entry("aistudio.google.com", "Google AI Studio"),
+            new Entry("ark.cn-beijing.volces.com", "火山方舟（豆包）"),
+            new Entry("api.siliconflow.cn", "硅基流动"),
+            new Entry("openrouter.ai", "OpenRouter"),
+            new Entry("api.x.ai", "xAI Grok"),
+        };
+
+        // 内置规则固定用 127.0.0.2 起的回环地址；合并进旧配置时若已被占用，从这里往后找空位
+        private const int FirstOctet = 2;
+
+        internal static int Count { get { return Items.Length; } }
+
+        internal static string NoteOf(string host)
+        {
+            foreach (Entry e in Items) if (string.Equals(e.Host, host, StringComparison.OrdinalIgnoreCase)) return e.Note;
+            return "";
+        }
+
+        private static string IpAtIndex(int index) { return "127.0.0." + (FirstOctet + index); }
+
+        // 全部内置规则（新装时的默认规则表）
+        internal static List<Rule> Defaults()
+        {
+            List<Rule> list = new List<Rule>();
+            for (int i = 0; i < Items.Length; i++) list.Add(new Rule(Items[i].Host, IpAtIndex(i), 443, 443) { Note = Items[i].Note });
+            return list;
+        }
+
+        // 把配置里还没有的内置规则补进去。返回补上的条数
+        internal static int MergeInto(List<Rule> rules)
+        {
+            HashSet<string> hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> ips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Rule r in rules) { hosts.Add(r.Host); ips.Add(r.LocalIp); }
+            int added = 0, next = FirstOctet + Items.Length;
+            for (int i = 0; i < Items.Length; i++)
+            {
+                if (hosts.Contains(Items[i].Host)) continue;
+                string ip = IpAtIndex(i);
+                if (ips.Contains(ip))
+                {
+                    while (ips.Contains("127.0.0." + next) && next < 255) next++;
+                    if (next >= 255) break;                     // 回环地址用完了
+                    ip = "127.0.0." + next;
+                }
+                hosts.Add(Items[i].Host);
+                ips.Add(ip);
+                rules.Add(new Rule(Items[i].Host, ip, 443, 443) { Note = Items[i].Note });
+                added++;
+            }
+            return added;
+        }
     }
 
     // 规则的校验与规范化
@@ -93,6 +179,16 @@ namespace QueqiaoA
             }
         }
 
+        // SOCKS 端口不能和任何规则的本地监听撞车（ssh -D 绑定的是 127.0.0.1:端口）
+        internal static void ValidateSocksPort(int port, List<Rule> rules)
+        {
+            if (port < 1 || port > 65535) throw new Exception("SOCKS 端口无效（1-65535）。");
+            if (rules != null)
+                foreach (Rule r in rules)
+                    if (r.LocalIp == "127.0.0.1" && r.LocalPort == port)
+                        throw new Exception("SOCKS 端口 " + port + " 与规则里的本地监听 127.0.0.1:" + port + " 冲突，请换一个端口。");
+        }
+
         internal static void ValidateEndpoint(string server, int port, string user)
         {
             ValidateServerPort(server, port);
@@ -111,6 +207,17 @@ namespace QueqiaoA
         {
             if ((key ?? "").Trim().Length == 0) throw new Exception("「密钥」不能为空：请填写私钥文件的路径。");
             if (key.IndexOf('"') >= 0) throw new Exception("「密钥」路径不能包含双引号。");
+        }
+
+        // 私有链路地址：普通的 IPv4 单播地址，不能是回环或 0.x
+        internal static string ValidateLinkIp(string ip, out int prefix, string prefixText, string what)
+        {
+            prefix = 0;
+            IPAddress a;
+            if (!IPAddress.TryParse((ip ?? "").Trim(), out a) || !Net.IsRoutableIpv4(ip))
+                throw new Exception(what + "无效：请填写私有链路上的 IPv4 地址（不能是回环地址或 0.x.x.x）。");
+            if (!int.TryParse(prefixText, out prefix) || prefix < 1 || prefix > 32) throw new Exception(what + "前缀无效（1-32）。");
+            return a.ToString();
         }
     }
 
@@ -255,7 +362,7 @@ namespace QueqiaoA
 
     internal static class AppCfg
     {
-        internal static string BaseDir = Path.GetDirectoryName(Application.ExecutablePath);
+        internal static string BaseDir = AppInfo.Dir;
         internal static string IniPath = Path.Combine(BaseDir, "queqiao-a.ini");
         internal static string Server = "10.10.10.1";
         internal static int Port = 22;
@@ -264,20 +371,48 @@ namespace QueqiaoA
         internal static string NicAlias = "";
         internal static string LocalIp = "10.10.10.2";
         internal static int Prefix = 24;
-        internal static string ZcodePath = @"D:\Zcode\ZCode.exe";
+        // 启动隧道时自动把所选网卡配成上面的地址
+        internal static bool AutoNic = true;
+        // 内网网卡（外网隔离的范围）；留空则自动识别
+        internal static string LanAlias = "";
+        // 阻断经内网网卡直接访问公网（默认关闭）
+        internal static bool Isolate = false;
+        internal static string IsolateExcept = "";
+        // SOCKS5 动态转发：供支持代理的程序直接使用；TUN 进程模式也靠它
+        internal static bool Socks = false;
+        internal static int SocksPort = 1080;
+        // TUN 进程模式
+        internal static bool Tun = false;
+        internal static List<string> TunProcs = new List<string>();
+        internal static string TunDns = "223.5.5.5,119.29.29.29";
+        internal static string TunLocalDns = "";
+        // 「启动程序」按钮：隧道就绪后打开的程序（AI 客户端等）
+        internal static string LaunchPath = "";
+        internal static string LaunchName = "";
         // B 机主机指纹记录在程序目录，而不是用户目录：整个文件夹拷走即用，重置时也只动这一个文件
         internal static string KnownHostsPath = Path.Combine(BaseDir, "queqiao_known_hosts");
         // 停止隧道后保留 hosts 映射：这些域名继续指向本机回环，不会被放行到内网
         internal static bool KeepHosts = true;
         internal static List<Rule> Rules = new List<Rule>();
+        // 读取配置时发现的问题，启动后写进日志
+        internal static List<string> Warnings = new List<string>();
+        // 内置规则的版本：加新的内置条目时加 1。配置文件里记着上次见到的版本，旧配置在启动时把缺的内置规则补上
+        internal const int DefaultsVersion = 2;
+        internal static int SeenDefaultsVersion = DefaultsVersion;
 
-        internal static void Load()
+        internal static void Load() { LoadFrom(IniPath); }
+
+        // 从指定文件读取；默认是程序目录的 queqiao-a.ini（测试用临时文件）
+        internal static void LoadFrom(string path)
         {
             Rules.Clear();
-            if (!File.Exists(IniPath)) { AddDefaults(); return; }
+            Warnings.Clear();
+            if (!File.Exists(path)) { SeenDefaultsVersion = DefaultsVersion; AddDefaults(); return; }
+            // 没写 defver 的是旧版本的配置：按"后来新增的内置规则一条都没补过"处理，读完之后再补
+            SeenDefaultsVersion = 0;
             string[] lines;
-            try { lines = File.ReadAllLines(IniPath, Encoding.UTF8); }
-            catch { AddDefaults(); return; }
+            try { lines = File.ReadAllLines(path, Encoding.UTF8); }
+            catch (Exception ex) { SeenDefaultsVersion = DefaultsVersion; AddDefaults(); Warnings.Add("配置 " + path + " 读取失败，已使用默认值：" + ex.Message); return; }
             string rulesRaw = "";
             foreach (string raw in lines)
             {
@@ -288,43 +423,123 @@ namespace QueqiaoA
                 string k = line.Substring(0, eq).Trim().ToLowerInvariant();
                 string v = line.Substring(eq + 1).Trim();
                 if (k == "server") Server = v;
-                else if (k == "port") { int t; if (int.TryParse(v, out t)) Port = t; }
+                else if (k == "port") { int t; if (int.TryParse(v, out t)) Port = t; else Warnings.Add("ini 里的 port=" + v + " 不是数字，仍使用 " + Port + "。"); }
                 else if (k == "user") User = v;
                 else if (k == "key") KeyPath = v;
                 else if (k == "nic") NicAlias = v;
                 else if (k == "ip") LocalIp = v;
                 else if (k == "prefix") { int t; if (int.TryParse(v, out t)) Prefix = t; }
-                else if (k == "zcode") ZcodePath = v;
+                else if (k == "autonic") AutoNic = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
+                else if (k == "lan") LanAlias = v;
+                else if (k == "isolate") Isolate = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                else if (k == "isolateexcept") IsolateExcept = v;
+                else if (k == "socks") Socks = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                else if (k == "socksport") { int t; if (int.TryParse(v, out t)) SocksPort = t; }
+                else if (k == "tun") Tun = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                else if (k == "tunprocs")
+                {
+                    TunProcs.Clear();
+                    foreach (string p in v.Split(';'))
+                    {
+                        string q = p.Trim();
+                        if (q.Length > 0) TunProcs.Add(q);
+                    }
+                }
+                else if (k == "tundns") TunDns = v;
+                else if (k == "tunlocaldns") TunLocalDns = v;
+                // zcode= 是 1.0 的写法，继续认
+                else if (k == "launch" || k == "zcode") LaunchPath = v;
+                else if (k == "launchname") LaunchName = v;
                 else if (k == "keephosts") KeepHosts = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
                 else if (k == "rules") rulesRaw = v;
+                else if (k == "defver") { int t; if (int.TryParse(v, out t) && t >= 0) SeenDefaultsVersion = t; }
             }
-            // 这里只做宽松读取，让旧配置里的行都能显示出来；严格校验放在启动隧道时
+            // 这里只做宽松读取，让旧配置里的行都能显示出来；严格校验放在启动隧道时。
+            // 读不懂的行不悄悄丢掉：记下来，启动后写进日志
+            int no = 0;
             if (rulesRaw.Length > 0)
             {
                 foreach (string p in rulesRaw.Split(';'))
                 {
                     if (p.Trim().Length == 0) continue;
+                    no++;
                     string[] f = p.Split(',');
-                    if (f.Length != 4) continue;
                     int lp, rp;
-                    if (!int.TryParse(f[2], out lp) || !int.TryParse(f[3], out rp)) continue;
-                    string h = f[0].Trim(), lip = f[1].Trim();
-                    if (h.Length == 0 || lip.Length == 0) continue;
-                    Rules.Add(new Rule(h, lip, lp, rp));
+                    if (f.Length != 4 || !int.TryParse(f[2], out lp) || !int.TryParse(f[3], out rp) || f[0].Trim().Length == 0 || f[1].Trim().Length == 0)
+                    {
+                        Warnings.Add("rules 第 " + no + " 条无法识别，已忽略：" + p.Trim() + "。隧道只按剩下的规则工作。");
+                        continue;
+                    }
+                    Rules.Add(new Rule(f[0].Trim(), f[1].Trim(), lp, rp) { Note = BuiltinRules.NoteOf(f[0].Trim()) });
                 }
             }
-            if (Rules.Count == 0) AddDefaults();
+            if (Rules.Count == 0)
+            {
+                if (no > 0) Warnings.Add("rules 里没有可用的规则，已改用内置的常用规则。");
+                AddDefaults();
+            }
+            // 旧版本写下的配置：把后来新增的内置规则补上（只加不删），补过一次就记下版本，下次不再动
+            if (Rules.Count > 0 && SeenDefaultsVersion < DefaultsVersion)
+            {
+                int added = BuiltinRules.MergeInto(Rules);
+                SeenDefaultsVersion = DefaultsVersion;
+                if (added > 0)
+                {
+                    Warnings.Add("已自动补充 " + added + " 条新内置的常用规则（智谱 GLM、Kimi、通义千问、Claude、OpenAI 等），不需要的可以在「流量规则」里删掉。");
+                    string err = WriteMergedRules(path);
+                    if (err != null) Warnings.Add(err);
+                }
+            }
         }
 
         internal static void AddDefaults()
         {
             Rules.Clear();
-            Rules.Add(new Rule("api.deepseek.com", "127.0.0.2", 443, 443));
-            Rules.Add(new Rule("zcode.z.ai", "127.0.0.3", 443, 443));
-            Rules.Add(new Rule("cdn-zcode.z.ai", "127.0.0.4", 443, 443));
+            Rules.AddRange(BuiltinRules.Defaults());
         }
 
-        internal static void Save()
+        private static string RulesLine()
+        {
+            StringBuilder r = new StringBuilder();
+            foreach (Rule x in Rules)
+            {
+                if (r.Length > 0) r.Append(";");
+                r.Append(x.Host + "," + x.LocalIp + "," + x.LocalPort + "," + x.RemotePort);
+            }
+            return "rules=" + r.ToString();
+        }
+
+        // 自动补齐之后把结果写回原文件：只换 rules= 那一行、补一行 defver=。
+        // 文件里的其它内容（注释、用户手工加的键）原样保留，所以不整个重写
+        internal static string WriteMergedRules(string path)
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                bool replaced = false;
+                using (StringReader sr = new StringReader(File.ReadAllText(path, Encoding.UTF8)))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        string t = line.Trim();
+                        if (t.StartsWith("rules=", StringComparison.OrdinalIgnoreCase)) { if (!replaced) sb.AppendLine(RulesLine()); replaced = true; }
+                        else if (t.StartsWith("defver=", StringComparison.OrdinalIgnoreCase)) { /* 下面重新写 */ }
+                        else sb.AppendLine(line);
+                    }
+                }
+                if (!replaced) sb.AppendLine(RulesLine());
+                sb.Append("defver=" + SeenDefaultsVersion + Environment.NewLine);
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+                return null;
+            }
+            catch (Exception ex) { return "配置保存失败（" + path + "）：" + ex.Message; }
+        }
+
+        // 写回配置；失败时返回原因（程序放在只读目录、磁盘满等），调用方负责写进日志
+        internal static string Save() { return SaveTo(IniPath); }
+
+        internal static string SaveTo(string path)
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("# Queqiao A config");
@@ -335,48 +550,27 @@ namespace QueqiaoA
             sb.AppendLine("nic=" + NicAlias);
             sb.AppendLine("ip=" + LocalIp);
             sb.AppendLine("prefix=" + Prefix);
-            sb.AppendLine("zcode=" + ZcodePath);
+            sb.AppendLine("autonic=" + (AutoNic ? "1" : "0"));
+            sb.AppendLine("lan=" + LanAlias);
+            sb.AppendLine("isolate=" + (Isolate ? "1" : "0"));
+            sb.AppendLine("isolateexcept=" + IsolateExcept);
+            sb.AppendLine("socks=" + (Socks ? "1" : "0"));
+            sb.AppendLine("socksport=" + SocksPort);
+            sb.AppendLine("tun=" + (Tun ? "1" : "0"));
+            sb.AppendLine("tunprocs=" + string.Join(";", TunProcs.ToArray()));
+            sb.AppendLine("tundns=" + TunDns);
+            sb.AppendLine("tunlocaldns=" + TunLocalDns);
+            sb.AppendLine("launch=" + LaunchPath);
+            sb.AppendLine("launchname=" + LaunchName);
             sb.AppendLine("keephosts=" + (KeepHosts ? "1" : "0"));
-            StringBuilder r = new StringBuilder();
-            foreach (Rule x in Rules)
-            {
-                if (r.Length > 0) r.Append(";");
-                r.Append(x.Host + "," + x.LocalIp + "," + x.LocalPort + "," + x.RemotePort);
-            }
-            sb.AppendLine("rules=" + r.ToString());
-            try { File.WriteAllText(IniPath, sb.ToString(), new UTF8Encoding(false)); } catch { }
+            sb.AppendLine("defver=" + SeenDefaultsVersion);
+            sb.AppendLine(RulesLine());
+            try { File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false)); return null; }
+            catch (Exception ex) { return "配置保存失败（" + path + "）：" + ex.Message; }
         }
     }
 
-    internal static class Program
-    {
-        [STAThread]
-        private static void Main()
-        {
-            bool created;
-            // Global\ 前缀：整机只允许一个实例（不限登录会话），两个实例会争抢 hosts 和同一个本地端口
-            using (Mutex m = NewMutex(out created))
-            {
-                if (!created)
-                {
-                    MessageBox.Show("鹊桥 A 已经在运行，请查看任务栏托盘。", "鹊桥 A", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
-            }
-        }
-
-        // 全局互斥体需要管理员权限；拿不到时退回当前登录会话内的互斥体
-        private static Mutex NewMutex(out bool created)
-        {
-            try { return new Mutex(true, "Global\\QueqiaoA_SingleInstance", out created); }
-            catch (UnauthorizedAccessException) { return new Mutex(true, "QueqiaoA_SingleInstance", out created); }
-        }
-    }
-
-    // Job Object：把 ssh.exe 挂进"随本程序一起结束"的作业里，本程序无论怎么退出都不会留下孤儿 ssh.exe
+    // Job Object：把 ssh.exe、mihomo.exe 挂进"随本程序一起结束"的作业里，本程序无论怎么退出都不会留下孤儿进程
     internal static class JobObject
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -445,17 +639,40 @@ namespace QueqiaoA
             if (job != IntPtr.Zero) CloseHandle(job);
         }
     }
-    internal class MainForm : DpiForm
+
+    // A 端主窗口。逻辑分在三个文件里：
+    //   QueqiaoA.cs      隧道的建立、看门狗、hosts 读写、自检、退出
+    //   QueqiaoA.Ui.cs   三个页面的搭建与排版、状态与流量显示、密钥和网卡操作
+    //   QueqiaoA.Extras.cs  自动配置网卡、外网隔离、TUN 进程模式、启动程序
+    internal partial class MainForm : ShellForm
     {
-        private TextBox txtServer, txtPort, txtUser, txtKey, txtLocalIp, txtPrefix, txtZcodePath;
-        private ComboBox cmbNic;
+        private const string Caption = "鹊桥 A";
+
+        // ---- 第 1 页：连接配置 ----
+        private TextBox txtServer, txtPort, txtUser, txtKey, txtLocalIp, txtPrefix;
+        private ComboBox cmbNic, cmbLan;
+        private CheckBox chkAutoNic, chkIsolate, chkTun;
+        private Label lblLanInfo, lblTunInfo;
+        private Button btnApplyIp, btnDhcp, btnGenKey, btnPub, btnExport, btnTest, btnResetKey, btnManageTun, btnBrowseKey, btnRefreshNics, btnDetectLan;
+        private Card cardLink, cardNic, cardLan, cardTun;
+
+        // ---- 第 2 页：流量规则 ----
         private DataGridView grid;
+        private TextBox txtSocksPort, txtIsolateExcept, txtLaunchPath;
+        private CheckBox chkKeepHosts, chkSocks;
+        private Button btnAddRow, btnDelRow, btnCleanHosts, btnAnalyze, btnBrowseLaunch, btnLaunch;
+        private Card cardRules, cardProc, cardAdv;
+
+        // ---- 第 3 页：运行监控 ----
+        private Label lblStatus, lblConn, lblRate;
+        private ActivityRing ring;
+        private Sparkline spark;
         private TextBox txtLog;
-        private Label lblStatus;
-        private CheckBox chkKeepHosts;
-        private Button btnStart, btnStop;
+        private Button btnStart, btnStop, btnCheck;
+        private Card cardRun, cardTraffic, cardLog;
+
         private NotifyIcon tray;
-        private System.Windows.Forms.Timer tmrWatch, tmrGuard;
+        private System.Windows.Forms.Timer tmrWatch, tmrGuard, tmrStats;
         private AppLog log;
 
         // 隧道状态。sshProc 只在 tunnelLock 内读写。
@@ -470,8 +687,12 @@ namespace QueqiaoA
         private DateTime nextRetry = DateTime.MinValue;
         private DateTime lastReconnectLog = DateTime.MinValue;
         private bool launchAfterStart, keyAclFixed, hostKeyMismatch, keyPermWarned, authWarned, exiting;
+        private bool nicAutoPicked;                 // 私有网卡不是用户选的，只是列表里的第一项
+        private string lastSaveError;
+        private int busyOps;                        // 正在进行的外部命令数（生成密钥、改网卡等）
         // 上一次启动隧道时用的规则。守护、重连、停止都以它为准：隧道运行期间界面上的规则改了也不影响正在运行的隧道
         private volatile List<Rule> activeRules;
+        private int activeSocksPort;                // 运行中的隧道绑定的 SOCKS 端口（0 表示没有）
 
         // 启动的代号：每次启动、停止、退出都加 1。启动线程发现代号变了，说明已被更新的操作取代，只结束自己起的 ssh 然后退出
         private int startGen;
@@ -487,211 +708,42 @@ namespace QueqiaoA
         private DateTime lastHostsErrLog = DateTime.MinValue;
         private Dictionary<string, bool> warnedForeign = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
+        // 外部命令的总出口（netsh、ipconfig…）。测试时换成只做记录的假实现，不碰真实的防火墙和路由
+        internal static Func<string, string, int, Cmd.Result> Shell = Cmd.Run;
+
         internal static string HostsPath = Path.Combine(Environment.SystemDirectory, "drivers\\etc\\hosts");
 
         public MainForm()
+            : base("QUEQIAO  ·  A 机 操作机", "v" + AppInfo.Version, new Size(720, 560), new Size(960, 600))
         {
-            BuildUi();
-            log = new AppLog(txtLog, Path.Combine(AppCfg.BaseDir, "queqiao-a.log"));
-            AppCfg.Load();
-            LoadCfgToUi();
-            RefreshNics();
-            RefreshGrid();
-            UpdateStatus("已就绪", Color.DarkRed);
-            Log("鹊桥 A 已启动。配置保存在程序目录 queqiao-a.ini。");
-            if (!Net.IsAdmin()) Log("警告：当前不是管理员权限，写 hosts 和改网卡 IP 可能失败。");
-            ReportHostsState();
-        }
-
-        private void BuildUi()
-        {
-            Text = "鹊桥 A - 内网 AI 中继（操作机）";
-            Size = new Size(1000, 808);
-            MinimumSize = Size;
-            StartPosition = FormStartPosition.CenterScreen;
-
-            GroupBox g1 = new GroupBox();
-            g1.Text = "1. 出口机（B）与密钥";
-            g1.SetBounds(12, 10, 960, 96);
-            txtServer = Qq.TextBox(78, 24, 140);
-            txtPort = Qq.TextBox(266, 24, 54);
-            txtUser = Qq.TextBox(372, 24, 448);   // 「机器名\账户名」一般比较长，右边界对齐下方「测试连接」按钮
-            txtKey = Qq.TextBox(78, 56, 420);
-            g1.Controls.Add(Qq.Label("B 地址", 16, 26, 60, 20));
-            g1.Controls.Add(txtServer);
-            g1.Controls.Add(Qq.Label("端口", 228, 26, 36, 20));
-            g1.Controls.Add(txtPort);
-            g1.Controls.Add(Qq.Label("用户", 334, 26, 36, 20));
-            g1.Controls.Add(txtUser);
-            g1.Controls.Add(Qq.Label("密钥", 16, 58, 60, 20));
-            g1.Controls.Add(txtKey);
-            g1.Controls.Add(Qq.Button("…", 504, 55, 26, 24, delegate(object s, EventArgs e)
-            {
-                SaveFileDialog d = new SaveFileDialog();
-                d.Filter = "私钥文件|*.*";
-                d.FileName = txtKey.Text;
-                if (d.ShowDialog(this) == DialogResult.OK) txtKey.Text = d.FileName;
-            }));
-            g1.Controls.Add(Qq.Button("生成密钥", 538, 54, 90, 28, delegate(object s, EventArgs e) { OnGenKey(); }));
-            g1.Controls.Add(Qq.Button("查看公钥", 634, 54, 90, 28, delegate(object s, EventArgs e) { OnShowPub(); }));
-            g1.Controls.Add(Qq.Button("测试连接", 730, 54, 90, 28, delegate(object s, EventArgs e) { OnTestSsh(); }));
-
-            GroupBox g2 = new GroupBox();
-            g2.Text = "2. 本机 USB 私有网卡";
-            g2.SetBounds(12, 114, 960, 78);
-            cmbNic = new ComboBox();
-            cmbNic.SetBounds(58, 28, 470, 24);
-            cmbNic.DropDownStyle = ComboBoxStyle.DropDownList;
-            txtLocalIp = Qq.TextBox(644, 28, 110);
-            txtPrefix = Qq.TextBox(798, 28, 40);
-            g2.Controls.Add(Qq.Label("网卡", 16, 30, 40, 20));
-            g2.Controls.Add(cmbNic);
-            g2.Controls.Add(Qq.Button("刷新", 534, 26, 70, 28, delegate(object s, EventArgs e) { RefreshNics(); }));
-            g2.Controls.Add(Qq.Label("IP", 620, 30, 24, 20));
-            g2.Controls.Add(txtLocalIp);
-            g2.Controls.Add(Qq.Label("前缀", 762, 30, 36, 20));
-            g2.Controls.Add(txtPrefix);
-            g2.Controls.Add(Qq.Button("应用 IP", 848, 26, 96, 28, delegate(object s, EventArgs e) { ApplyNicIp(); }));
-
-            GroupBox g3 = new GroupBox();
-            g3.Text = "3. 流量规则（域名 → 本地回环 IP → 远端端口）";
-            g3.SetBounds(12, 200, 960, 300);
-            grid = new DataGridView();
-            grid.SetBounds(12, 24, 936, 232);
-            grid.AllowUserToAddRows = true;
-            grid.AllowUserToDeleteRows = true;
-            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-            grid.RowHeadersWidth = 28;
-            grid.BackgroundColor = SystemColors.Window;   // 行没填满时默认是一块灰色，改成白色更干净
-            grid.Columns.Add("host", "域名 / 远端主机");
-            grid.Columns.Add("lip", "本地回环 IP");
-            grid.Columns.Add("lport", "本地端口");
-            grid.Columns.Add("rport", "远端端口");
-            grid.Columns["host"].FillWeight = 46;
-            grid.Columns["lip"].FillWeight = 22;
-            grid.Columns["lport"].FillWeight = 16;
-            grid.Columns["rport"].FillWeight = 16;
-            // 域名靠 hosts 生效，客户端连的是「域名:远端端口」，所以本地端口必须跟着远端端口走
-            grid.CellEndEdit += delegate(object s, DataGridViewCellEventArgs e)
-            {
-                if (e.ColumnIndex != 3 && e.ColumnIndex != 0) return;
-                DataGridViewRow row = grid.Rows[e.RowIndex];
-                string host = Convert.ToString(row.Cells[0].Value).Trim();
-                if (host.Length == 0 || !RuleTable.IsDomain(host)) return;
-                row.Cells[2].Value = Convert.ToString(row.Cells[3].Value);
-            };
-            g3.Controls.Add(grid);
-            g3.Controls.Add(Qq.Button("添加一行", 12, 262, 100, 28, delegate(object s, EventArgs e) { grid.Rows.Add("", "127.0.0.9", "443", "443"); }));
-            g3.Controls.Add(Qq.Button("删除选中", 118, 262, 100, 28, delegate(object s, EventArgs e)
-            {
-                List<DataGridViewRow> sel = new List<DataGridViewRow>();
-                foreach (DataGridViewRow r in grid.SelectedRows) sel.Add(r);
-                foreach (DataGridViewRow r in sel)
-                    if (!r.IsNewRow && grid.Rows.Contains(r)) grid.Rows.Remove(r);
-            }));
-            Label lhint = Qq.Label("每行生成一条 SSH 转发，并把域名写入 hosts 指向本地回环 IP。回环 IP 必须是 127.x.x.x，同一 IP 的同一端口不能重复。", 230, 266, 720, 20);
-            lhint.ForeColor = Color.DimGray;
-            g3.Controls.Add(lhint);
-
-            AnchorStyles bottom = AnchorStyles.Bottom | AnchorStyles.Left;
-            btnStart = Qq.Button("启动鹊桥", 12, 512, 160, 44, delegate(object s, EventArgs e) { StartTunnel(); });
-            btnStart.Font = new Font("Microsoft YaHei", 11F, FontStyle.Bold);
-            btnStart.Anchor = bottom;
-            btnStop = Qq.Button("停止", 180, 512, 90, 44, delegate(object s, EventArgs e) { StopTunnel(); });
-            btnStop.Anchor = bottom;
-            btnStop.Enabled = false;
-            Button btnCheck = Qq.Button("自检", 278, 512, 90, 44, delegate(object s, EventArgs e) { SelfCheck(); });
-            btnCheck.Anchor = bottom;
-            Button btnZcode = Qq.Button("启动 ZCode", 376, 512, 120, 44, delegate(object s, EventArgs e) { OnLaunchZcode(); });
-            btnZcode.Anchor = bottom;
-            lblStatus = Qq.Label("已停止", 510, 522, 460, 24);
-            lblStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            lblStatus.Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold);
-            lblStatus.ForeColor = Color.DarkRed;
-
-            chkKeepHosts = new CheckBox();
-            chkKeepHosts.Text = "停止后保持 hosts 映射（保持封锁）";
-            chkKeepHosts.SetBounds(12, 570, 300, 22);
-            chkKeepHosts.Anchor = bottom;
-            chkKeepHosts.CheckedChanged += delegate(object s, EventArgs e)
-            {
-                AppCfg.KeepHosts = chkKeepHosts.Checked;
-                AppCfg.Save();
-            };
-            Button btnCleanHosts = Qq.Button("清理 hosts", 322, 562, 100, 34, delegate(object s, EventArgs e) { OnCleanHosts(); });
-            btnCleanHosts.Anchor = bottom;
-            Button btnResetHostKey = Qq.Button("重置主机指纹", 430, 562, 120, 34, delegate(object s, EventArgs e) { OnResetHostKey(); });
-            btnResetHostKey.Anchor = bottom;
-            Label lblZ = Qq.Label("ZCode", 566, 571, 44, 20);
-            lblZ.Anchor = bottom;
-            txtZcodePath = Qq.TextBox(614, 566, 326);
-            txtZcodePath.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            Button btnBrowseZcode = Qq.Button("…", 946, 565, 30, 24, delegate(object s, EventArgs e)
-            {
-                OpenFileDialog d = new OpenFileDialog();
-                d.Filter = "程序|ZCode.exe|可执行文件|*.exe|所有文件|*.*";
-                if (d.ShowDialog(this) == DialogResult.OK) txtZcodePath.Text = d.FileName;
-            });
-            btnBrowseZcode.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-
-            txtLog = new TextBox();
-            txtLog.Multiline = true;
-            txtLog.ScrollBars = ScrollBars.Vertical;
-            txtLog.ReadOnly = true;
-            txtLog.BackColor = Color.White;
-            txtLog.Font = new Font("Consolas", 9F);
-            txtLog.SetBounds(12, 606, 960, 154);
-            txtLog.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-
-            Controls.Add(g1);
-            Controls.Add(g2);
-            Controls.Add(g3);
-            Controls.Add(btnStart);
-            Controls.Add(btnStop);
-            Controls.Add(btnCheck);
-            Controls.Add(btnZcode);
-            Controls.Add(lblStatus);
-            Controls.Add(chkKeepHosts);
-            Controls.Add(btnCleanHosts);
-            Controls.Add(btnResetHostKey);
-            Controls.Add(lblZ);
-            Controls.Add(txtZcodePath);
-            Controls.Add(btnBrowseZcode);
-            Controls.Add(txtLog);
-
-            tmrWatch = new System.Windows.Forms.Timer();
-            tmrWatch.Interval = 3000;
-            tmrWatch.Tick += delegate(object s, EventArgs e) { WatchTick(); };
-
-            tmrGuard = new System.Windows.Forms.Timer();
-            tmrGuard.Interval = 30000;
-            tmrGuard.Tick += delegate(object s, EventArgs e) { GuardTick(); };
-
-            tray = new NotifyIcon();
-            tray.Icon = SystemIcons.Application;
-            tray.Text = "鹊桥 A";
-            tray.Visible = true;
-            ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add("显示窗口", null, delegate { ShowMe(); });
-            menu.Items.Add("启动鹊桥", null, delegate { StartTunnel(); });
-            menu.Items.Add("停止", null, delegate { StopTunnel(); });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出", null, delegate { ExitApp(); });
-            tray.ContextMenuStrip = menu;
-            tray.DoubleClick += delegate { ShowMe(); };
-
+            BuildPageLink();
+            cmbNic.SelectedIndexChanged += NicChanged;
+            cmbLan.SelectedIndexChanged += LanChanged;
+            BuildPageRules();
+            BuildPageMonitor();
+            tray = MakeTray();
             FormClosing += delegate(object s, FormClosingEventArgs e)
             {
                 if (exiting) return;
                 e.Cancel = true;
                 Hide();
-                tray.ShowBalloonTip(2000, "鹊桥 A", "已最小化到托盘，隧道继续运行。", ToolTipIcon.Info);
+                tray.ShowBalloonTip(2000, Caption, "已最小化到托盘，隧道继续运行。", ToolTipIcon.Info);
             };
+            FinishShell();
 
-            DesignScrollMin = new Size(984, 769);
-            Qq.EnableDpiScaling(this);
-            Shown += delegate(object s, EventArgs e) { Qq.ClampToScreen(this); };
+            log = new AppLog(txtLog, Path.Combine(AppInfo.Dir, "queqiao-a.log"));
+            AppCfg.Load();
+            LoadCfgToUi();
+            RefreshNics();
+            RefreshGrid();
+            RefreshLan(false);
+            UpdateStatus("已就绪", Color.DarkRed);
+            Log("鹊桥 A 已启动。配置保存在程序目录 queqiao-a.ini。");
+            foreach (string w in AppCfg.Warnings) Log("注意：" + w);
+            if (!Net.IsAdmin()) Log("警告：当前不是管理员权限，写 hosts 和改网卡 IP 可能失败。");
+            CleanResidue();
+            ReportHostsState();
+            tmrStats.Start();
         }
 
         private void ShowMe()
@@ -701,10 +753,31 @@ namespace QueqiaoA
             Activate();
         }
 
+        // 「切换角色」：清理干净后退出，由入口带着参数重新启动自己（那时单实例互斥体已经释放）
+        private void SwitchRole()
+        {
+            if (!Msg.Confirm("将停止隧道并退出，然后重新打开角色选择窗口。\r\n\r\n确定切换角色吗？", Caption)) return;
+            exiting = true;
+            Shutdown();
+            tray.Visible = false;
+            Close();
+            Queqiao.Program.RelaunchArgs = "/role";
+            Application.Exit();
+        }
+
         private void ExitApp()
         {
             if (exiting) return;
             exiting = true;
+            Shutdown();
+            tray.Visible = false;
+            Close();
+            Application.Exit();
+        }
+
+        // 停掉隧道、TUN、看门狗和全部后台子进程，撤掉外网隔离规则。退出和切换角色共用
+        private void Shutdown()
+        {
             lock (tunnelLock)
             {
                 stopRequested = true;
@@ -715,7 +788,10 @@ namespace QueqiaoA
             starting = false;
             tmrWatch.Stop();
             tmrGuard.Stop();
-            // 作业句柄一关，万一还有残留的 ssh.exe 会被系统立即结束
+            tmrStats.Stop();
+            StopTun();
+            RemoveIsolation();
+            // 作业句柄一关，万一还有残留的 ssh.exe / mihomo.exe 会被系统立即结束
             JobObject.Close(job);
             job = IntPtr.Zero;
             if (chkKeepHosts != null && !chkKeepHosts.Checked)
@@ -725,9 +801,6 @@ namespace QueqiaoA
                 if (!UpdateHosts(activeRules ?? AppCfg.Rules, true, NewHostsIntent(), 1, false, out repaired))
                     Log("hosts 未能清理（可能被安全软件锁定），下次启动后可点「清理 hosts」。");
             }
-            tray.Visible = false;
-            Close();
-            Application.Exit();
         }
 
         // 宣告"用户有了新的意图"（启动 / 停止 / 清理）：排队中的 hosts 写入全部作废，返回给新操作用的代号
@@ -738,12 +811,27 @@ namespace QueqiaoA
 
         private void Log(string msg)
         {
-            log.Write(msg);
+            if (log != null) log.Write(msg);
+        }
+
+        private Cmd.Result Sh(string exe, string args, int timeoutMs)
+        {
+            return Shell(exe, args, timeoutMs);
         }
 
         private void UpdateStatus(string s, Color c)
         {
-            Ui(delegate { lblStatus.Text = s; lblStatus.ForeColor = c; });
+            Ui(delegate
+            {
+                lblStatus.Text = s;
+                lblStatus.ForeColor = c;
+                bool running = s.StartsWith("运行中", StringComparison.Ordinal);
+                SetHead(s, c, running);
+                if (s.Contains("正在启动")) ring.Mode = ActivityRing.RingState.Starting;
+                else if (s.Contains("重连") || s.Contains("断开")) ring.Mode = ActivityRing.RingState.Reconnecting;
+                else if (running) ring.Mode = ActivityRing.RingState.Running;
+                else ring.Mode = ActivityRing.RingState.Stopped;
+            });
         }
 
         private void SetRunningButtons(bool canStart)
@@ -752,25 +840,49 @@ namespace QueqiaoA
             btnStop.Enabled = !canStart;
         }
 
-        // ---------- 配置 / 规则 / 网卡 ----------
+        // 配置保存失败不能悄无声息：写进日志，同一个原因只记一次
+        private void ReportSave(string err)
+        {
+            if (err == null) return;
+            if (err != lastSaveError) { lastSaveError = err; Log("警告：" + err); }
+        }
+
+        // ---------- 配置 / 规则 ----------
+
+        // 正在把配置填进界面：这期间复选框的变化是程序自己造成的，不是用户改的，不要保存
+        private bool loadingCfg;
 
         private void LoadCfgToUi()
         {
-            txtServer.Text = AppCfg.Server;
-            txtPort.Text = AppCfg.Port.ToString();
-            txtUser.Text = AppCfg.User;
-            txtKey.Text = AppCfg.KeyPath;
-            txtLocalIp.Text = AppCfg.LocalIp;
-            txtPrefix.Text = AppCfg.Prefix.ToString();
-            txtZcodePath.Text = AppCfg.ZcodePath;
-            chkKeepHosts.Checked = AppCfg.KeepHosts;
+            loadingCfg = true;
+            try
+            {
+                txtServer.Text = AppCfg.Server;
+                txtPort.Text = AppCfg.Port.ToString();
+                txtUser.Text = AppCfg.User;
+                txtKey.Text = AppCfg.KeyPath;
+                txtLocalIp.Text = AppCfg.LocalIp;
+                txtPrefix.Text = AppCfg.Prefix.ToString();
+                txtSocksPort.Text = AppCfg.SocksPort.ToString();
+                txtIsolateExcept.Text = AppCfg.IsolateExcept;
+                txtLaunchPath.Text = AppCfg.LaunchPath;
+                chkKeepHosts.Checked = AppCfg.KeepHosts;
+                chkSocks.Checked = AppCfg.Socks;
+                chkIsolate.Checked = AppCfg.Isolate;
+                chkAutoNic.Checked = AppCfg.AutoNic;
+                chkTun.Checked = AppCfg.Tun;
+            }
+            finally { loadingCfg = false; }
+            UpdateLaunchButton();
+            UpdateTunInfo();
         }
 
         private class UiValues
         {
-            public string Server, User, Key, Nic, Zcode;
-            public int Port;
+            public string Server, User, Key, Nic, Launch;
+            public int Port, SocksPort;
             public List<Rule> Rules;
+            public bool Socks, Tun;
         }
 
         // 读取并严格校验界面上的输入。任何一项不合法都抛出带中文说明的异常，且不改动任何配置
@@ -783,9 +895,19 @@ namespace QueqiaoA
             v.User = txtUser.Text.Trim();
             v.Key = txtKey.Text.Trim();
             v.Nic = cmbNic.SelectedItem == null ? AppCfg.NicAlias : ((NicItem)cmbNic.SelectedItem).Alias;
-            v.Zcode = txtZcodePath.Text.Trim();
+            v.Launch = txtLaunchPath.Text.Trim();
+            v.Socks = chkSocks.Checked;
+            v.Tun = chkTun.Checked;
             RuleTable.ValidateEndpoint(v.Server, v.Port, v.User);
             RuleTable.ValidateKeyPath(v.Key);
+            // SOCKS 端口：没勾 SOCKS 也没开 TUN 时不校验（用户可能根本没填）
+            if (v.Socks || v.Tun)
+            {
+                if (!int.TryParse(txtSocksPort.Text.Trim(), out v.SocksPort)) throw new Exception("SOCKS 端口必须是数字。");
+                RuleTable.ValidateSocksPort(v.SocksPort, v.Rules);
+            }
+            if (v.Tun && AppCfg.TunProcs.Count == 0)
+                throw new Exception("已勾选 TUN 进程模式，但进程列表是空的。请点「管理进程…」加入要走隧道的程序，或者取消勾选。");
             return v;
         }
 
@@ -805,46 +927,21 @@ namespace QueqiaoA
                 AppCfg.Prefix = prefix;
             }
             AppCfg.NicAlias = v.Nic;
-            AppCfg.ZcodePath = v.Zcode;
+            AppCfg.LaunchPath = v.Launch;
+            AppCfg.Socks = v.Socks;
+            AppCfg.Tun = v.Tun;
+            if (v.Socks || v.Tun) AppCfg.SocksPort = v.SocksPort;
+            AppCfg.IsolateExcept = txtIsolateExcept.Text.Trim();
             AppCfg.Rules = v.Rules;
-            AppCfg.Save();
+            ReportSave(AppCfg.Save());
             return AppCfg.Rules;
-        }
-
-        private void RefreshNics()
-        {
-            cmbNic.Items.Clear();
-            try
-            {
-                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                    NicItem item = new NicItem(ni.Name, ni.Description);
-                    cmbNic.Items.Add(item);
-                    if (AppCfg.NicAlias.Length > 0 && ni.Name == AppCfg.NicAlias) cmbNic.SelectedItem = item;
-                }
-                if (cmbNic.SelectedIndex < 0 && cmbNic.Items.Count > 0)
-                {
-                    for (int i = 0; i < cmbNic.Items.Count; i++)
-                    {
-                        NicItem it = (NicItem)cmbNic.Items[i];
-                        if (it.Description.ToLowerInvariant().Contains("usb"))
-                        {
-                            cmbNic.SelectedIndex = i;
-                            break;
-                        }
-                    }
-                    if (cmbNic.SelectedIndex < 0) cmbNic.SelectedIndex = 0;
-                }
-            }
-            catch (Exception ex) { Log("枚举网卡失败: " + ex.Message); }
         }
 
         private void RefreshGrid()
         {
             grid.Rows.Clear();
             foreach (Rule r in AppCfg.Rules)
-                grid.Rows.Add(r.Host, r.LocalIp, r.LocalPort.ToString(), r.RemotePort.ToString());
+                grid.Rows.Add(r.Host, r.LocalIp, r.LocalPort.ToString(), r.RemotePort.ToString(), r.Note ?? "");
         }
 
         private List<Rule> GridToRules()
@@ -861,7 +958,9 @@ namespace QueqiaoA
                 string rp = Convert.ToString(row.Cells[3].Value);
                 try
                 {
-                    list.Add(RuleTable.Parse(h, lip, lp, rp));
+                    Rule parsed = RuleTable.Parse(h, lip, lp, rp);
+                    parsed.Note = Convert.ToString(row.Cells[4].Value);
+                    list.Add(parsed);
                 }
                 catch (Exception ex)
                 {
@@ -872,165 +971,8 @@ namespace QueqiaoA
             return list;
         }
 
-        private void ApplyNicIp()
-        {
-            try
-            {
-                if (cmbNic.SelectedItem == null) { Msg.Warn("请先选择私有网卡。", "鹊桥 A"); return; }
-                string alias = ((NicItem)cmbNic.SelectedItem).Alias;
-                string ip = txtLocalIp.Text.Trim();
-                int prefix;
-                if (!int.TryParse(txtPrefix.Text.Trim(), out prefix) || prefix < 1 || prefix > 32)
-                { Msg.Warn("前缀无效（1-32）。", "鹊桥 A"); return; }
-                IPAddress parsed;
-                if (!IPAddress.TryParse(ip, out parsed) || parsed.AddressFamily != AddressFamily.InterNetwork
-                    || Net.IsIpv4Loopback(parsed) || parsed.ToString().StartsWith("0."))
-                { Msg.Warn("IP 无效：请填写私有链路上的 IPv4 地址（不能是回环地址或 0.x.x.x）。", "鹊桥 A"); return; }
-                ip = parsed.ToString();
-                Cmd.Result r = Cmd.Run("netsh", string.Format("interface ipv4 set address name=\"{0}\" static {1} {2}", alias, ip, Net.PrefixToMask(prefix)), 20000);
-                Log("设置网卡 " + alias + " -> " + ip + "/" + prefix + (r.Output.Length > 0 ? " " + r.Output : ""));
-                if (!r.Ok) { Msg.Warn("设置失败：" + r.Output + "\r\n请检查网卡名和权限。", "鹊桥 A"); return; }
-                AppCfg.NicAlias = alias; AppCfg.LocalIp = ip; AppCfg.Prefix = prefix; AppCfg.Save();
-                txtLocalIp.Text = ip;
-                Msg.Info("已设置。", "鹊桥 A");
-            }
-            catch (Exception ex) { Log("设置 IP 失败: " + ex.Message); }
-        }
-
-        // ---------- 密钥 ----------
-
-        // 只认系统自带的 OpenSSH 客户端目录，不从 PATH 里找：管理员进程不该从路径上加载可执行文件
-        private static string FindTool(string exe)
-        {
-            string sys = Path.Combine(Environment.SystemDirectory, "OpenSSH\\" + exe);
-            return File.Exists(sys) ? sys : null;
-        }
-
-        private static string NeedTool(string exe)
-        {
-            string path = FindTool(exe);
-            if (path == null)
-                throw new Exception("找不到 " + exe + "：请确认本机已安装 OpenSSH 客户端（Win10 1809 及以上自带）。");
-            return path;
-        }
-
-        private void OnGenKey()
-        {
-            try
-            {
-                string key = txtKey.Text.Trim();
-                RuleTable.ValidateKeyPath(key);
-                // 只写了文件名时保存到程序目录
-                if (Path.GetDirectoryName(key) == "")
-                {
-                    key = Path.Combine(AppCfg.BaseDir, key);
-                    txtKey.Text = key;
-                }
-                string dir = Path.GetDirectoryName(key);
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                if (File.Exists(key))
-                {
-                    if (!Msg.Confirm("密钥已存在，是否重新生成？旧的公钥将失效，B 端需要重新保存公钥。", "鹊桥 A")) return;
-                    try { File.Delete(key); } catch { }
-                    try { File.Delete(key + ".pub"); } catch { }
-                }
-                Cmd.Result r = Cmd.Run(NeedTool("ssh-keygen.exe"), string.Format("-t ed25519 -f \"{0}\" -N \"\" -q", key), 20000, Cmd.Utf8);
-                if (!File.Exists(key + ".pub"))
-                {
-                    Log("生成密钥失败: " + r.Output);
-                    Msg.Warn("生成密钥失败，请确认本机已安装 OpenSSH 客户端（Win10 1809 及以上自带）。\r\n" + r.Output, "鹊桥 A");
-                    return;
-                }
-                // OpenSSH 要求私钥只有本用户/SYSTEM/管理员可读，放在权限较宽的目录里会被直接拒绝使用
-                Cmd.Result acl = Qq.TightenKeyAcl(key, true);
-                keyAclFixed = acl.Ok;
-                Log("已生成密钥: " + key + (acl.Ok ? "" : "（收紧权限失败: " + acl.Output + "）"));
-                AppCfg.KeyPath = key;
-                AppCfg.Save();
-                OnShowPub();
-            }
-            catch (Exception ex) { Log("生成密钥异常: " + ex.Message); Msg.Warn("生成密钥失败：" + ex.Message, "鹊桥 A"); }
-        }
-
-        private void OnShowPub()
-        {
-            try
-            {
-                string pub = txtKey.Text.Trim() + ".pub";
-                if (!File.Exists(pub)) { Msg.Warn("还没有公钥，请先生成密钥。", "鹊桥 A"); return; }
-                string text = File.ReadAllText(pub).Trim();
-                Form f = new Form();
-                f.Text = "公钥 - 复制后粘贴到 B 端程序";
-                f.Size = new Size(720, 220);
-                f.StartPosition = FormStartPosition.CenterParent;
-                f.MinimizeBox = false;
-                Qq.EnableDpiScaling(f);
-                Button b = Qq.Button("复制到剪贴板", 0, 0, 200, 40, delegate(object s, EventArgs e) { Clipboard.SetText(text); Msg.Info("已复制。", "鹊桥 A"); });
-                b.Dock = DockStyle.Bottom;
-                TextBox tb = new TextBox();
-                tb.Multiline = true;
-                tb.ReadOnly = true;
-                tb.Dock = DockStyle.Fill;
-                tb.Text = text;
-                tb.SelectAll();
-                f.Controls.Add(tb);
-                f.Controls.Add(b);
-                f.ShowDialog(this);
-            }
-            catch (Exception ex) { Log("读取公钥失败: " + ex.Message); }
-        }
-
-        private int ReadPort()
-        {
-            int port;
-            int.TryParse(txtPort.Text.Trim(), out port);
-            return port;
-        }
-
-        private void OnTestSsh()
-        {
-            try
-            {
-                string key = txtKey.Text.Trim();
-                RuleTable.ValidateKeyPath(key);
-                string server = txtServer.Text.Trim(), user = txtUser.Text.Trim();
-                int port = ReadPort();
-                RuleTable.ValidateEndpoint(server, port, user);
-                if (!File.Exists(key)) { Msg.Warn("找不到私钥，请先生成。", "鹊桥 A"); return; }
-                string args = string.Format("-o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=\"{0}\" -i \"{1}\" -p {2} \"{3}@{4}\" \"whoami\"",
-                    AppCfg.KnownHostsPath, key, port, user, server);
-                Cmd.Result r = Cmd.Run(NeedTool("ssh.exe"), args, 15000, Cmd.Utf8);
-                Log("测试连接: " + r.Output);
-                if (r.Ok) Msg.Info("连接成功，B 机返回：" + r.Output, "鹊桥 A");
-                else Msg.Warn("连接失败：\r\n" + r.Output, "鹊桥 A");
-            }
-            catch (Exception ex) { Log("测试连接异常: " + ex.Message); Msg.Warn("测试连接失败：" + ex.Message, "鹊桥 A"); }
-        }
-
-        // B 重装/更换后主机指纹变化，ssh 会一直拒绝连接；这里删掉本机记录的旧指纹
-        private void OnResetHostKey()
-        {
-            string server = txtServer.Text.Trim();
-            int port = ReadPort();
-            try { RuleTable.ValidateServerPort(server, port); }
-            catch (Exception ex) { Msg.Warn(ex.Message, "鹊桥 A"); return; }
-            string kh = AppCfg.KnownHostsPath;
-            if (!File.Exists(kh))
-            {
-                Msg.Info("本机还没有记录过 B 机的主机指纹，无需重置。", "鹊桥 A");
-                return;
-            }
-            if (!Msg.Confirm(
-                "将删除本机记录的 B 机（" + server + "）主机指纹，下一次连接会重新信任它当前的指纹。\r\n"
-                + "只在你确认 B 机重装或更换过时使用。\r\n\r\n确定重置吗？", "鹊桥 A")) return;
-            string kg = NeedTool("ssh-keygen.exe");
-            // 默认端口的记录不带端口后缀，非默认端口是 [地址]:端口
-            Cmd.Result a = Cmd.Run(kg, "-R \"" + server + "\" -f \"" + kh + "\"", 15000, Cmd.Utf8);
-            Cmd.Result b = port == 22 ? a : Cmd.Run(kg, "-R \"[" + server + "]:" + port + "\" -f \"" + kh + "\"", 15000, Cmd.Utf8);
-            hostKeyMismatch = false;
-            Log("已重置主机指纹。\r\n" + a.Output + (port == 22 ? "" : "\r\n" + b.Output));
-            UpdateStatus("主机指纹已重置，可以重新启动鹊桥", Color.DarkOrange);
-        }
+        // TUN 模式和「启用 SOCKS5 代理」都要用 ssh 的动态转发
+        private bool NeedSocks() { return AppCfg.Socks || AppCfg.Tun; }
 
         // ---------- 隧道 ----------
 
@@ -1044,12 +986,12 @@ namespace QueqiaoA
                 rules = SaveCfgFromUi();
                 if (!File.Exists(AppCfg.KeyPath))
                 {
-                    if (!Msg.Confirm("还没有密钥，是否立即生成？", "鹊桥 A")) return;
-                    OnGenKey();
-                    if (!File.Exists(AppCfg.KeyPath)) return;
+                    if (!Msg.Confirm("还没有密钥，是否立即生成？生成后会自动启动隧道。", Caption)) return;
+                    GenKeyAsync(true);
+                    return;
                 }
             }
-            catch (Exception ex) { Msg.Warn(ex.Message, "鹊桥 A"); return; }
+            catch (Exception ex) { Msg.Warn(ex.Message, Caption); return; }
 
             starting = true;
             stopRequested = false;
@@ -1058,7 +1000,7 @@ namespace QueqiaoA
             SetRunningButtons(false);
             UpdateStatus("正在启动隧道…", Color.DarkOrange);
             Log("正在启动隧道，共 " + rules.Count + " 条规则。");
-            Thread t = new Thread(new ThreadStart(delegate { StartWorker(rules, gen, epoch); }));
+            Thread t = new Thread(new ThreadStart(delegate() { StartWorker(rules, gen, epoch); }));
             t.IsBackground = true;
             t.Start();
         }
@@ -1071,17 +1013,26 @@ namespace QueqiaoA
                 // 私钥所在目录权限过宽时 ssh 会拒绝使用它，启动前收紧一次（没成功的话下次启动再试）
                 if (!keyAclFixed) keyAclFixed = Qq.TightenKeyAcl(AppCfg.KeyPath, true).Ok;
 
+                int socksPort = NeedSocks() ? AppCfg.SocksPort : 0;
+
+                // 启动时自动把所选网卡配成私有链路地址
+                if (AppCfg.AutoNic)
+                {
+                    string nicErr = EnsureTunnelNic();
+                    if (nicErr != null) throw new Exception(nicErr);
+                }
+
                 lock (tunnelLock)
                 {
                     // 启动前先确认端口是空的：已被占用多半是别的程序占着，直接给出明确提示
-                    string occupied = FindOccupied(rules);
+                    string occupied = FindOccupied(rules, socksPort);
                     if (occupied != null)
                         throw new Exception("本地监听 " + occupied + " 已被其它程序占用。");
-                    StartSshProcess(rules);
+                    StartSshProcess(rules, socksPort);
                     mine = sshProc;
                 }
 
-                bool ok = WaitListeners(rules, 8000);
+                bool ok = WaitListeners(rules, socksPort, 8000);
                 lock (tunnelLock)
                 {
                     // 启动途中用户点了停止：只结束自己起的那个 ssh，不去碰别的启动的进程
@@ -1109,11 +1060,23 @@ namespace QueqiaoA
                     }
                     tunnelOn = true;
                     activeRules = rules;
+                    activeSocksPort = socksPort;
                 }
                 hostsUnsynced = !synced;
                 failures = 0;
                 nextRetry = DateTime.MinValue;
                 hostKeyMismatch = keyPermWarned = authWarned = false;
+                if (socksPort > 0) Log("SOCKS5 代理已就绪：127.0.0.1:" + socksPort);
+
+                // 外网隔离和 TUN 是附加能力：失败不影响隧道本身
+                if (AppCfg.Isolate) ApplyIsolation(false);
+                if (AppCfg.Tun)
+                {
+                    nextTunRetry = DateTime.MinValue;     // 新的一次启动：之前"不再重试"的结论作废
+                    tunRestarts = 0;
+                    if (!StartTun()) Log("TUN 进程模式未能启动，域名规则和 SOCKS 代理照常工作。");
+                }
+
                 string pidText = "?";
                 lock (tunnelLock) { if (sshProc != null) pidText = sshProc.Id.ToString(); }
                 int ruleCount = rules.Count;
@@ -1124,12 +1087,12 @@ namespace QueqiaoA
                     tmrGuard.Start();
                     if (hostsUnsynced) UpdateStatus("隧道运行中，但 hosts 写入失败：正在重试", Color.DarkOrange);
                     else UpdateStatus("运行中 · " + ruleCount + " 条规则 · 隧道 PID " + pidText, Color.Green);
-                    tray.ShowBalloonTip(2000, "鹊桥 A", "隧道已启动。", ToolTipIcon.Info);
+                    tray.ShowBalloonTip(2000, Caption, "隧道已启动。", ToolTipIcon.Info);
                 });
                 if (launchAfterStart)
                 {
                     launchAfterStart = false;
-                    Ui(LaunchZcodeNow);
+                    Ui(LaunchNow);
                 }
             }
             catch (Exception ex)
@@ -1154,8 +1117,8 @@ namespace QueqiaoA
             Ui(delegate { SetRunningButtons(true); UpdateStatus("启动失败", Color.DarkRed); });
         }
 
-        // 调用方必须持有 tunnelLock
-        private void StartSshProcess(List<Rule> rules)
+        // 调用方必须持有 tunnelLock。socksPort > 0 时同时开一个 SOCKS5 动态转发
+        private void StartSshProcess(List<Rule> rules, int socksPort)
         {
             KillSshLocked();     // 重连时把已经退出的旧进程对象收掉，免得句柄一直留着
             StringBuilder a = new StringBuilder();
@@ -1163,23 +1126,13 @@ namespace QueqiaoA
             a.Append("-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=5 ");
             foreach (Rule r in rules)
                 a.AppendFormat("-L {0}:{1}:{2}:{3} ", r.LocalIp, r.LocalPort, r.Host, r.RemotePort);
+            if (socksPort > 0) a.Append("-D 127.0.0.1:" + socksPort + " ");
             a.AppendFormat("-i \"{0}\" -p {1} \"{2}@{3}\"", AppCfg.KeyPath, AppCfg.Port, AppCfg.User, AppCfg.Server);
 
-            ProcessStartInfo psi = new ProcessStartInfo(NeedTool("ssh.exe"), a.ToString());
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.RedirectStandardError = true;
-            psi.RedirectStandardInput = true;
-            psi.StandardErrorEncoding = Cmd.Utf8;
-            Process p = new Process();
-            p.StartInfo = psi;
-            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            Process p = Cmd.Start(NeedTool("ssh.exe"), a.ToString(), delegate(object s, DataReceivedEventArgs e)
             {
                 if (e.Data != null) OnSshLine(e.Data);
-            };
-            p.Start();
-            p.StandardInput.Close();     // 不给 ssh 任何标准输入，免得它在后台等输入
-            p.BeginErrorReadLine();
+            }, Cmd.Utf8);
             if (job == IntPtr.Zero) job = JobObject.Create();
             if (!JobObject.Assign(job, p)) Log("警告：无法把 ssh 纳入作业对象，程序被强制结束时 ssh.exe 可能残留。");
             sshProc = p;
@@ -1216,7 +1169,7 @@ namespace QueqiaoA
             else if (!authWarned && line.IndexOf("Permission denied", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 authWarned = true;
-                Log("认证被拒绝：请确认 B 端已保存这台机器的公钥（「查看公钥」→ B 端「保存公钥」），且「用户」填的是 B 机上的管理员账户名。");
+                Log("认证被拒绝：请确认 B 端已保存这台机器的公钥（「查看公钥」或「导出公钥」→ B 端「保存公钥」），且「用户」填的是 B 机上的管理员账户名。");
             }
         }
 
@@ -1231,30 +1184,31 @@ namespace QueqiaoA
             return false;
         }
 
-        private static string FindOccupied(List<Rule> rules)
+        private static string FindOccupied(List<Rule> rules, int socksPort)
         {
             foreach (Rule r in rules)
                 if (Listening(r.LocalIp, r.LocalPort)) return r.Listener;
+            if (socksPort > 0 && Listening("127.0.0.1", socksPort)) return "127.0.0.1:" + socksPort + "（SOCKS）";
             return null;
         }
 
         // 等所有本地监听就绪；只看监听端口，不去真正建连（建连会让 B 机向目标发起连接）
-        private static bool WaitListeners(List<Rule> rules, int totalMs)
+        private static bool WaitListeners(List<Rule> rules, int socksPort, int totalMs)
         {
             DateTime end = DateTime.Now.AddMilliseconds(totalMs);
             while (true)
             {
-                if (AllListening(rules)) return true;
+                if (AllListening(rules, socksPort)) return true;
                 if (DateTime.Now >= end) return false;
                 Thread.Sleep(200);
             }
         }
 
-        private static bool AllListening(List<Rule> rules)
+        private static bool AllListening(List<Rule> rules, int socksPort)
         {
             foreach (Rule r in rules)
                 if (!Listening(r.LocalIp, r.LocalPort)) return false;
-            return true;
+            return socksPort <= 0 || Listening("127.0.0.1", socksPort);
         }
 
         private static bool TestTcp(string ip, int port, int timeoutMs)
@@ -1278,7 +1232,9 @@ namespace QueqiaoA
         {
             if (!tunnelOn || stopRequested) return;
             if (hostsUnsynced) GuardTick();     // hosts 映射没写进去：不等 30 秒的守护周期，先补写
-            lock (tunnelLock) { if (sshProc != null && !sshProc.HasExited) return; }
+            bool alive;
+            lock (tunnelLock) { alive = sshProc != null && !sshProc.HasExited; }
+            if (alive) { WatchTun(); return; }
             if (DateTime.Now < nextRetry) return;
             if (Interlocked.CompareExchange(ref reconnecting, 1, 0) != 0) return;
             Thread t = new Thread(delegate()
@@ -1295,28 +1251,29 @@ namespace QueqiaoA
         {
             List<Rule> rules = activeRules;      // 以启动时的规则为准
             if (rules == null) return;
+            int socksPort = activeSocksPort;
             // B 机长时间不在线时每几秒就会试一次，提示日志限流到 30 秒一条
             bool quiet = (DateTime.Now - lastReconnectLog).TotalSeconds < 30;
             lastReconnectLog = DateTime.Now;
-            if (!quiet) Log("隧道断开，正在重连…");
-            UpdateStatus("隧道断开，重连中…", Color.DarkOrange);
 
             Process mine = null;
             lock (tunnelLock)
             {
                 // 与「停止」互斥：要么这里先起 ssh（随后停止时会把它结束掉），要么停止先发生（这里直接放弃）
                 if (stopRequested || !tunnelOn) return;
-                string occupied = FindOccupied(rules);
+                string occupied = FindOccupied(rules, socksPort);
                 if (occupied != null)
                 {
                     if (!quiet) Log("无法重连：本地监听 " + occupied + " 被其它程序占用。");
                     return;
                 }
-                StartSshProcess(rules);
+                UpdateStatus("隧道断开，重连中…", Color.DarkOrange);
+                if (!quiet) Log("隧道断开，正在重连…");
+                StartSshProcess(rules, socksPort);
                 mine = sshProc;
             }
 
-            bool ok = WaitListeners(rules, 8000);
+            bool ok = WaitListeners(rules, socksPort, 8000);
             lock (tunnelLock)
             {
                 if (stopRequested || !tunnelOn)
@@ -1360,9 +1317,18 @@ namespace QueqiaoA
             tmrWatch.Stop();
             tmrGuard.Stop();
             hostsUnsynced = false;
+            // 附加能力随之撤掉：TUN 引擎、外网隔离规则。收尾要等子进程退出、要跑外部命令，放到后台免得卡住界面
+            if (tunOn || isolationOn)
+            {
+                Log("隧道已停止。正在关闭 TUN 并撤掉外网隔离规则…");
+                Thread ex = new Thread(new ThreadStart(delegate() { StopTun(); RemoveIsolation(); }));
+                ex.IsBackground = true;
+                ex.Start();
+            }
             SetRunningButtons(true);
             if (!wasRunning) { UpdateStatus("已停止", Color.DarkRed); return; }
             activeRules = null;
+            activeSocksPort = 0;
             if (chkKeepHosts.Checked)
             {
                 // 以 hosts 文件的实际内容为准，不凭规则数量下结论
@@ -1425,10 +1391,10 @@ namespace QueqiaoA
             string msg = "将从 hosts 中删除鹊桥写入的全部映射。之后这些域名不再被封锁：如果本机能直接上网，"
                 + "ZCode 等程序的请求会改走本机的默认网络。";
             if (tunnelOn || starting) msg = "隧道正在运行，会先停止隧道。\r\n\r\n" + msg;
-            if (!Msg.Confirm(msg + "\r\n\r\n确定清理吗？", "鹊桥 A")) return;
+            if (!Msg.Confirm(msg + "\r\n\r\n确定清理吗？", Caption)) return;
             if (tunnelOn || starting) StopTunnel();
             int epoch = NewHostsIntent();     // 停止时排队的清理（如果有）也以这一次为准
-            Thread t = new Thread(new ThreadStart(delegate
+            Thread t = new Thread(new ThreadStart(delegate()
             {
                 bool ok = CleanHosts(AppCfg.Rules, epoch);
                 if (IsStale(epoch)) return;
@@ -1489,6 +1455,8 @@ namespace QueqiaoA
                 warnedForeign[key] = true;
                 Log("警告：hosts 里有一条不是鹊桥写的映射，可能让域名绕过隧道或连不上 —— " + f);
             }
+            // 内网网卡的地址变了（DHCP 换了地址、换了网线），隔离规则要跟着换
+            if (AppCfg.Isolate) GuardIsolation();
         }
 
         // ---------- hosts 读写 ----------
@@ -1520,7 +1488,7 @@ namespace QueqiaoA
                 if (stale) return false;
                 if (done)
                 {
-                    if (repaired && flush) FlushDns();
+                    if (repaired && flush) Sh("ipconfig", "/flushdns", 10000);
                     return true;
                 }
                 Thread.Sleep(200);
@@ -1594,11 +1562,6 @@ namespace QueqiaoA
             return false;
         }
 
-        private static void FlushDns()
-        {
-            Cmd.Run("ipconfig", "/flushdns", 10000);
-        }
-
         // 启动时提示 hosts 里是否还留着上次保留的映射（这些域名在隧道启动前处于封锁状态）
         private void ReportHostsState()
         {
@@ -1612,15 +1575,16 @@ namespace QueqiaoA
                 Log("hosts 中有 " + n + " 条鹊桥映射：这些域名当前被指向本机回环，启动隧道后恢复可用，点「清理 hosts」可移除。");
         }
 
-        // ---------- 自检 / ZCode ----------
+        // ---------- 自检 ----------
 
         private void SelfCheck()
         {
             UiValues v;
             // 只读不存：隧道运行期间，正在生效的规则不能被自检改动
             try { v = ReadUi(); }
-            catch (Exception ex) { Msg.Warn(ex.Message, "鹊桥 A"); return; }
+            catch (Exception ex) { Msg.Warn(ex.Message, Caption); return; }
             List<Rule> rules = v.Rules;
+            int socksPort = NeedSocks() ? AppCfg.SocksPort : 0;
             Thread t = new Thread(delegate()
             {
                 StringBuilder sb = new StringBuilder();
@@ -1647,36 +1611,15 @@ namespace QueqiaoA
                     }
                     sb.AppendLine(line);
                 }
+                if (socksPort > 0)
+                    sb.AppendLine("SOCKS5 127.0.0.1:" + socksPort + "  监听: " + (Listening("127.0.0.1", socksPort) ? "正常" : (tunnelOn ? "不通" : "隧道未运行")));
+                foreach (string x in ExtrasCheck()) sb.AppendLine(x);
                 string report = sb.ToString().TrimEnd();
                 Log(report);
                 Ui(delegate { Msg.Info(report, "自检结果"); });   // 弹窗必须在界面线程上
             });
             t.IsBackground = true;
             t.Start();
-        }
-
-        private void OnLaunchZcode()
-        {
-            string p = txtZcodePath.Text.Trim();
-            if (!File.Exists(p)) { Msg.Warn("找不到 ZCode: " + p + "\r\n请点右侧「…」选择 ZCode.exe。", "鹊桥 A"); return; }
-            AppCfg.ZcodePath = p;
-            AppCfg.Save();
-            if (tunnelOn) { LaunchZcodeNow(); return; }
-            if (!Msg.Confirm("鹊桥隧道还没运行，此时启动的 ZCode 连不上 AI。\r\n是否先启动鹊桥，隧道就绪后再打开 ZCode？", "鹊桥 A")) return;
-            launchAfterStart = true;
-            StartTunnel();
-        }
-
-        private void LaunchZcodeNow()
-        {
-            try
-            {
-                string p = AppCfg.ZcodePath;
-                if (!File.Exists(p)) { Msg.Warn("找不到 ZCode: " + p, "鹊桥 A"); return; }
-                Process.Start(p);
-                Log("已启动 ZCode: " + p);
-            }
-            catch (Exception ex) { Log("启动 ZCode 失败: " + ex.Message); }
         }
     }
 }

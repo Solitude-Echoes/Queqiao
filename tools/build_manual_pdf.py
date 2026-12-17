@@ -479,8 +479,10 @@ def flowables(blocks, base_dir, width):
             continue
         # tables and code blocks start with a spacer: keep that outside, judge the real first flowable
         first = next((idx for idx, f in enumerate(flow) if not isinstance(f, Spacer)), len(flow) - 1)
+        # an image is capped at 62% of the page, so a heading can always travel with it to the next page
+        limit = PAGE_H * 0.8 if b['t'] == 'img' else PAGE_H * 0.45
         try:
-            fits = flow[first].wrap(width, PAGE_H)[1] <= PAGE_H * 0.45
+            fits = flow[first].wrap(width, PAGE_H)[1] <= limit
         except Exception:
             fits = False
         out += flow[:first]

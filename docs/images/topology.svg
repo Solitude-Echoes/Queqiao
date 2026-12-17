@@ -36,10 +36,10 @@
   <text class="bt" x="228" y="124">ssh.exe</text>
   <text class="d" x="228" y="148">127.0.0.3:443</text>
   <text class="d" x="228" y="170">本地监听</text>
-  <text class="m" x="228" y="206">由鹊桥 A</text>
-  <text class="m" x="228" y="228">启动并看护</text>
+  <text class="m" x="228" y="206">由鹊桥启动</text>
+  <text class="m" x="228" y="228">并看护</text>
 
-  <text class="m" x="187" y="298" text-anchor="middle">鹊桥 A：写 hosts · 维持隧道 · 守护 hosts</text>
+  <text class="m" x="187" y="298" text-anchor="middle">鹊桥 · A 机角色：写 hosts · 维持隧道 · 守护 hosts</text>
 
   <!-- B 机 -->
   <rect class="zone" x="508" y="58" width="210" height="254" rx="6"/>
@@ -54,7 +54,7 @@
   <text class="bt" x="530" y="221" font-size="14">防火墙规则</text>
   <text class="m" x="530" y="241">只放行 10.10.10.0/24</text>
 
-  <text class="m" x="613" y="298" text-anchor="middle">鹊桥 B：安装并配置 sshd</text>
+  <text class="m" x="613" y="298" text-anchor="middle">鹊桥 · B 机角色：安装并配置 sshd</text>
 
   <!-- 互联网 -->
   <rect class="zone" x="750" y="58" width="190" height="254" rx="6"/>

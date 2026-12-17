@@ -9,8 +9,11 @@
     </security>
   </trustInfo>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <!-- Per-Monitor V2：窗口拖到缩放比例不同的显示器上时，系统会通知程序并给出新的 DPI，
+         程序据此重新排版（见 DpiForm）。旧系统不认识 PerMonitorV2 时依次退回 PerMonitor、系统级感知 -->
     <windowsSettings>
-      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
     </windowsSettings>
   </application>
   <!-- 声明支持的系统版本：否则系统按旧版本兼容模式对待这个进程 -->
